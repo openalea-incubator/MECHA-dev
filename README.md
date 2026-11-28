@@ -83,7 +83,9 @@ Step by step, for newcomers to the model, to plant hydraulics or to Python model
 9. [Suberin, lamellae and Casparian bands](example/tutorials/user/09_suberin_lamellae_and_bands.ipynb): the barrier
    codes impermeable and leaky, suberin as a lamella of its own thickness, a Casparian band that holds solutes back;
 10. [Scaling one tissue](example/tutorials/user/10_scaling_one_tissue.ipynb): the aquaporins of one tissue, closed
-   walls, dead fibres, given cell by cell or wall by wall.
+   walls, dead fibres, given cell by cell or wall by wall;
+11. [A pine needle in the light](example/tutorials/user/11_needle_in_the_light.ipynb): a needle's transpiration and
+   photosynthesis per leaf area, where its sugar goes (the phloem, by which path, how fast), with more light.
 
 ## For developers
 

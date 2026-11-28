@@ -29,6 +29,7 @@ scale one tissue. Each tutorial is a notebook in
     notebooks/user/08_root_system_conductance
     notebooks/user/09_suberin_lamellae_and_bands
     notebooks/user/10_scaling_one_tissue
+    notebooks/user/11_needle_in_the_light
     parameters
 
 Developer guide
