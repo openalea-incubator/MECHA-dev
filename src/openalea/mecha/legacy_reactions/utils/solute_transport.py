@@ -104,7 +104,10 @@ class SoluteTransport:
             'membrane'      : float  cm²/d  passive transmembrane diffusivity
                               (new; HydraulicMatrixBuilder does not build this)
             'sigma'         : dict {cgroup_int: float}
-                              membrane reflection coefficient (0–1; default 0)
+                              FALLBACK reflection coefficient (0–1) used only
+                              when the per-edge membrane/PD σ set by mecha
+                              (mb.sigma / pd.sigma, already baked into
+                              edge_flux_list) is unavailable; default 0
         }
     capacitance_params : dict, optional
         {
@@ -165,6 +168,114 @@ class SoluteTransport:
         self._D_cache: dict = {}   # (h, i_maturity) → csr_matrix
         self._T_cache: dict = {}   # (scheme, mode, h, i_mat, i_scen, fp) → csr_matrix
         self._A_cache: dict = {}   # (mode, i_mat, i_scen, fp) → csr_matrix
+
+        # Mesophyll air-space / sub-stomatal chamber cells carry a VAPOUR DOF
+        # (coupled only by wall_air / air_link edges whose edge_flux_list fluxes
+        # are vapour volume fluxes). Dissolved solute must never enter them, so
+        # exclude any edge with an air-cell endpoint from D/A/T. Empty for roots.
+        self._air_nodes: frozenset = self._collect_air_nodes()
+
+        # Effective solute-only reflection σ_x on every edge entering a xylem cell:
+        # scales both diffusion and advective carry by (1 − σ_x). Hydraulics untouched.
+        sx = diffusion_params.get('sigma_xylem')
+        self.sigma_xylem = None if sx is None else float(sx)
+        self._xylem_nodes: frozenset = (self._collect_xylem_nodes()
+                                        if self.sigma_xylem is not None else frozenset())
+
+    def _collect_xylem_nodes(self) -> frozenset:
+        """Full-network node ids of xylem cells (canonical cgroup 13)."""
+        graph = self.network.graph
+        nwj = self.n_wall_junction
+        return frozenset(
+            self.indice[nwj + cid] for cid in range(self.n_cells)
+            if (nwj + cid) in graph
+            and _cgroup_canonical(int(graph.nodes[nwj + cid].get('cgroup', -1))) == 13)
+
+    def _xylem_carry(self, i: int, j: int) -> float:
+        """(1 − σ_x) for an edge with exactly one xylem endpoint, else None."""
+        if self.sigma_xylem is None:
+            return None
+        if (i in self._xylem_nodes) != (j in self._xylem_nodes):
+            return 1.0 - self.sigma_xylem
+        return None
+
+    def _apply_xylem_block(self, D: sp.csr_matrix) -> sp.csr_matrix:
+        """Scale xylem-entry off-diagonals of D by (1 − σ_x), keeping row sums 0."""
+        if self.sigma_xylem is None or not self._xylem_nodes:
+            return D
+        coo = D.tocoo()
+        rows, cols, vals = [], [], []
+        for r, c, v in zip(coo.row, coo.col, coo.data):
+            if r == c:
+                continue
+            f = self._xylem_carry(int(r), int(c))
+            if f is not None:
+                rows.append(r); cols.append(c); vals.append((f - 1.0) * v)
+        if not rows:
+            return D
+        n = D.shape[0]
+        delta = coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
+        delta = delta - sp.diags(np.asarray(delta.sum(axis=1)).ravel(), format='csr')
+        return (D + delta).tocsr()
+
+    def _collect_air_nodes(self) -> frozenset:
+        """Full-network node ids of mesophyll air spaces (vapour-only cells).
+
+        Mirrors NetworkBuilder.is_wall_air_cell (cell_type == "air space" and
+        protect_topology); falls back to the node attributes directly when that
+        predicate is unavailable. Returns an empty set for anatomies without air
+        spaces (e.g. roots), making the air-cell exclusion a no-op there.
+        """
+        network = self.network
+        nwj     = self.n_wall_junction
+        graph   = network.graph
+        is_air  = getattr(network, 'is_wall_air_cell', None)
+        nodes   = set()
+        for cid in range(self.n_cells):
+            node_id = nwj + cid
+            if node_id not in graph:
+                continue
+            flagged = False
+            if callable(is_air):
+                try:
+                    flagged = bool(is_air(node_id))
+                except Exception:
+                    flagged = False
+            if not flagged:
+                nd = graph.nodes[node_id]
+                ct = str(nd.get('cell_type', '')).strip().lower()
+                flagged = ct == 'air space' and bool(nd.get('protect_topology', False))
+            if flagged:
+                nodes.add(self.indice[node_id])
+        return frozenset(nodes)
+
+    # ------------------------------------------------------------------
+    # Reflection coefficient σ
+    # ------------------------------------------------------------------
+    def _edge_sigma(self, i: int, j: int, is_mem: bool, is_pd: bool,
+                    cell_node: int) -> float:
+        """Per-edge reflection coefficient σ, consistent with mecha_class.
+
+        mecha.compute_edge_flows bakes the Kedem–Katchalsky osmotic term with
+        the per-edge membrane/PD σ (``mb.sigma`` / ``pd.sigma``) into
+        edge_flux_list.  The solute carry factor (1−σ) must use the SAME σ, so
+        read it from the same membrane/PD object.  Fall back to the per-cgroup
+        ``diffusion_params['sigma']`` dict only when the object is unavailable.
+        """
+        cm = self.network.cell_manager
+        if is_mem:
+            mb = cm.get_membrane_by_edge(i, j)
+            if mb is not None and mb.sigma is not None:
+                return float(mb.sigma)
+        elif is_pd:
+            pd = cm.get_plasmodesmata_by_edge(i, j)
+            if pd is not None and pd.sigma is not None:
+                return float(pd.sigma)
+        else:
+            return 0.0   # walls/junctions: no reflection
+        cg = _cgroup_canonical(
+            self.network.graph.nodes[cell_node].get('cgroup', 4))
+        return float(self.sigma.get(cg, 0.0))
 
     # ------------------------------------------------------------------
     # Diffusion operator D
@@ -239,6 +350,7 @@ class SoluteTransport:
 
         if self.D_mem > 0.0 and self.mode != 'apo':
             D = D + self._build_membrane_diffusion(i_maturity)
+        D = self._apply_xylem_block(D)
 
         nwj = self.n_wall_junction
         if self.mode == 'apo':
@@ -281,6 +393,9 @@ class SoluteTransport:
 
                 if j <= i or eattr.get('path') != 'membrane':
                     continue
+                # No transmembrane solute diffusion into a vapour air space.
+                if j in self._air_nodes:
+                    continue
                 L  = eattr.get('length', 1.0)
                 d  = eattr.get('dist',   1.0)
                 DF = self.D_mem * L * height * 1e-4 / d
@@ -306,6 +421,9 @@ class SoluteTransport:
         {'source': i, 'target': j, 'flux': F}  with F [cm³/d]:
           F > 0  flow from source to target (source = upstream)
           F < 0  flow from target to source (target = upstream)
+        F is the FULL Kedem–Katchalsky volume flux K(Δψ_p + σΔψ_os) already
+        assembled by mecha.compute_edge_flows, so the osmotic membrane term is
+        NOT re-added here.
 
         First-order upwind.  Stable only while the edge Peclet number
         Pe = |F·f| / D_edge stays ≲ 2; at high Pe the steady operator D + A 
@@ -345,6 +463,12 @@ class SoluteTransport:
             if F == 0.0:
                 continue
 
+            # wall_air / air_link edges carry a VAPOUR volume flux; the dissolved
+            # solute must not be advected into the air space. Skip any edge with
+            # an air-cell endpoint.
+            if src in self._air_nodes or tgt in self._air_nodes:
+                continue
+
             src_apo = src < nwj
             tgt_apo = tgt < nwj
             is_apo  = src_apo and tgt_apo
@@ -358,11 +482,12 @@ class SoluteTransport:
 
             if is_mem:
                 cell_node = tgt if not tgt_apo else src
-                cg     = _cgroup_canonical(
-                    self.network.graph.nodes[cell_node].get('cgroup', 4))
-                factor = 1.0 - float(self.sigma.get(cg, 0.0))
+                factor = 1.0 - self._edge_sigma(src, tgt, is_mem, is_pd, cell_node)
             else: # need to check for pd
                 factor = 1.0
+            fx = self._xylem_carry(src, tgt)
+            if fx is not None:
+                factor = fx
 
             if F > 0.0:   # src is upstream
                 for r, c, v in ((src, src, -F * factor),
@@ -374,7 +499,6 @@ class SoluteTransport:
                     rows.append(r); cols.append(c); data.append(v)
 
         A = coo_matrix((data, (rows, cols)), shape=(n, n)).tocsr()
-        A = A + self._build_osmotic_advection(i_maturity)
 
         if self.mode == 'apo':
             A = A[:nwj, :nwj].tocsr()
@@ -484,16 +608,16 @@ class SoluteTransport:
 
         nwj = self.n_wall_junction
         n   = self.n_total
-        cm  = self.network.cell_manager
         graph = self.network.graph
 
         # Diffusion off-diagonals D_e per node pair (full network).  Each simple
         # graph edge is a single physical link, so D[i,j] is that edge's D_e.
         D_full = self._diffusion_full(h, i_maturity)
 
-        # ── Per-edge advective volume flux F_ij (i<j), pressure-driven ──────────
+        # ── Per-edge advective volume flux F_ij (i<j) ──────────────────────────
         # edge_flux_list holds one entry per active edge with a signed flux and a
         # source→target orientation; re-key to canonical (min,max) with a sign.
+        # F is the FULL Kedem–Katchalsky flux K(Δψ_p + σΔψ_os) from mecha.
         flux_ij: dict = {}
         for edge in self.mecha.edge_flux_list[i_maturity][i_scenario]:
             src, tgt, F = edge['source'], edge['target'], edge['flux']
@@ -502,10 +626,6 @@ class SoluteTransport:
             a, b = (src, tgt) if src < tgt else (tgt, src)
             s = 1.0 if src < tgt else -1.0
             flux_ij[(a, b)] = flux_ij.get((a, b), 0.0) + s * F
-
-        def _os(obj):
-            v = getattr(obj, 'psi_os', None)
-            return float(v) if (v is not None and not np.isnan(float(v))) else 0.0
 
         rows, cols, data = [], [], []
 
@@ -551,6 +671,11 @@ class SoluteTransport:
                 continue
             seen.add((i, j))
 
+            # Air spaces (sub-stomatal chambers) hold a vapour DOF; their
+            # wall_air / air_link edges carry vapour, not dissolved solute.
+            if i in self._air_nodes or j in self._air_nodes:
+                continue
+
             i_apo = i < nwj
             j_apo = j < nwj
             is_apo = i_apo and j_apo
@@ -565,29 +690,18 @@ class SoluteTransport:
 
             De = float(D_full[i, j])
 
-            # Advective volume flux i→j = pressure flux + osmotic membrane flux,
-            # scaled by the membrane carry factor f = 1 − σ.
+            # Advective volume flux i→j is the FULL Kedem–Katchalsky flux
+            # K(Δψ_p + σΔψ_os) already in edge_flux_list; it is only scaled by
+            # the membrane carry factor f = 1 − σ.
             F = flux_ij.get((i, j), 0.0)
             if is_mem:
                 cell_node = v if not j_apo else u   # the cell end of the membrane
-                cg = _cgroup_canonical(graph.nodes[cell_node].get('cgroup', 4))
-                sig = float(self.sigma.get(cg, 0.0))
-                factor = 1.0 - sig
-                # Osmotic Kedem–Katchalsky flux F_os = K σ (ψ_os,wall − ψ_os,cell),
-                # oriented wall→cell.  Rewrite in the canonical i→j orientation.
-                if sig != 0.0:
-                    K = eattr.get('K', 0.0)
-                    if K:
-                        wall_id = i if i_apo else j
-                        cell_id = j if i_apo else i
-                        wall_obj = cm.get_wall_by_node_id(wall_id)
-                        cell_obj = cm.get_by_node_id(cell_id)
-                        if wall_obj is not None and cell_obj is not None:
-                            F_os_wc = K * sig * (_os(wall_obj) - _os(cell_obj))
-                            # F_os_wc is wall→cell; convert to i→j.
-                            F += F_os_wc if (wall_id == i) else -F_os_wc
+                factor = 1.0 - self._edge_sigma(i, j, is_mem, is_pd, cell_node)
             else: # need to check for pd
                 factor = 1.0
+            fx = self._xylem_carry(i, j)
+            if fx is not None:
+                factor = fx
 
             _emit(i, j, De, F * factor)
 
@@ -634,76 +748,6 @@ class SoluteTransport:
         self._D_cache[cache_key] = D_full
         return D_full
 
-    def _build_osmotic_advection(self, i_maturity: int) -> sp.csr_matrix:
-        """
-        Osmotic contribution to advective solute transport at membrane edges.
-
-        edge_flux_list captures only the pressure-driven volume flux
-            F_p = K × (ψ_p,wall − ψ_p,cell).
-        The true Kedem-Katchalsky volume flux is
-            J_v = K × (Δψ_p + σ Δψ_os)
-        so the missing term is
-            F_os = K × σ × (ψ_os,wall − ψ_os,cell).
-        The advective solute flux couples with factor (1−σ), identical to the
-        pressure-driven path, giving an additional upwind contribution
-            ΔJ_s = (1−σ) × F_os × c_upstream.
-
-        osmotic potentials are read from wall_obj.psi_os / cell_obj.psi_os,
-        which are set by mecha.initialize_scenarios().  If both are zero (or
-        None) for every membrane edge the returned matrix is all-zero, so
-        calling this when no osmotic scenario has been set is safe.
-        """
-        nwj = self.n_wall_junction
-        n   = self.n_total
-        rows, cols, data = [], [], []
-        cm = self.network.cell_manager
-
-        def _os(obj):
-            v = getattr(obj, 'psi_os', None)
-            return float(v) if (v is not None and not np.isnan(float(v))) else 0.0
-
-        for node, edges in self.network.graph.adjacency():
-            i = self.indice[node]
-            if i >= nwj:
-                continue  # only start from wall nodes to avoid double-counting
-
-            for neighbor, eattr in edges.items():
-                j = self.indice[neighbor]
-                if j <= i or eattr.get('path') != 'membrane':
-                    continue
-
-                K = eattr.get('K', 0.0)
-                if not K:
-                    continue
-
-                cg  = _cgroup_canonical(
-                    self.network.graph.nodes[neighbor].get('cgroup', 4))
-                sig = float(self.sigma.get(cg, 0.0))
-                if sig == 0.0:
-                    continue
-
-                wall_obj = cm.get_wall_by_node_id(i)
-                cell_obj = cm.get_by_node_id(j)
-                if wall_obj is None or cell_obj is None:
-                    continue
-
-                F_os = K * sig * (_os(wall_obj) - _os(cell_obj))
-                if F_os == 0.0:
-                    continue
-
-                factor = 1.0 - sig   # Kedem-Katchalsky advection coupling
-
-                if F_os > 0.0:       # osmotic drive: wall → cell (wall is upstream)
-                    for r, c, v in ((i, i, -F_os * factor),
-                                    (j, i,  F_os * factor)):
-                        rows.append(r); cols.append(c); data.append(v)
-                else:                # osmotic drive: cell → wall (cell is upstream)
-                    for r, c, v in ((j, j,  F_os * factor),
-                                    (i, j, -F_os * factor)):
-                        rows.append(r); cols.append(c); data.append(v)
-
-        return coo_matrix((data, (rows, cols)), shape=(n, n)).tocsr()
-
     # ------------------------------------------------------------------
     # Capacitance  C  (diagonal)
     # ------------------------------------------------------------------
@@ -711,6 +755,43 @@ class SoluteTransport:
     def _compute_node_volumes(self, i_maturity: int) -> np.ndarray:
         """Node volumes (cm³) for all n_total nodes (delegates to shared geometry)."""
         return self._geometry.node_volumes(i_maturity)
+
+    def _distribute_assimilates(self, flux_total: float, cell_ids,
+                                i_maturity: int = 0) -> np.ndarray:
+        """Distribute a total assimilate influx evenly over the source cells.
+
+        Solute counterpart of :meth:`Mecha._distribute_xylem_flow`: the total
+        production rate is split proportionally to cell volume, so every source
+        cell receives the same volumetric flux density [mol cm⁻³ d⁻¹].
+
+        Parameters
+        ----------
+        flux_total : float
+            Total production rate [mol/d] (> 0 = source).
+        cell_ids : iterable of int
+            Source cell ids (0-based, e.g. mesophyll cells).
+        i_maturity : int
+            Maturity stage used for the node volumes.
+
+        Returns
+        -------
+        ndarray, shape (n_size,)
+            Nodal source vector s [mol/d].  Pass as ``rhs`` to a transient
+            :meth:`solve` / ``solve_coupled`` (C dc/dt = T c + s); use ``-s``
+            for a steady-state solve.
+        """
+        s = np.zeros(self._matrix_size)
+        cell_ids = np.asarray(list(cell_ids), dtype=int)
+        if cell_ids.size == 0 or flux_total == 0.0:
+            return s
+        nwj = self.n_wall_junction
+        nodes = nwj + cell_ids
+        vols = self._compute_node_volumes(i_maturity)[nodes]
+        idx = cell_ids if self.mode == 'sym' else nodes
+        if self.mode == 'apo':
+            raise ValueError("Assimilate sources live in cells; not available in 'apo' mode.")
+        s[idx] = float(flux_total) * vols / vols.sum()
+        return s
 
     def build_capacitance(self, i_maturity: int) -> sp.csr_matrix:
         """
@@ -913,6 +994,9 @@ class SoluteTransport:
         else:
             lhs = T
 
+        bc_idx = []
+        lhs_free = lhs.tocsr()
+
         # Dirichlet BCs: row-override so c[idx] = c_val exactly
         if boundary_conditions:
             nwj = self.n_wall_junction
@@ -923,9 +1007,67 @@ class SoluteTransport:
                     lhs[idx, :] = 0.0
                     lhs[idx, idx] = 1.0
                     rhs_eff[idx] = float(c_val)
+                    bc_idx.append(idx)
             lhs = lhs.tocsr()
 
+        if not is_dynamic:
+            lhs, rhs_eff = self._pin_unreached(lhs_free, lhs.tocsr(), rhs_eff, bc_idx)
+
         return spla.spsolve(lhs, rhs_eff)
+
+    @staticmethod
+    def _pin_unreached(T, lhs, rhs, bc_idx, rel_tol=1e-12):
+        """Steady solve: fix nodes no solute can reach at c = 0.
+
+        Couplings below ``rel_tol`` × the largest one are round-off for the
+        solver, so nodes attached only through them (e.g. walls at d_apo≈0)
+        would make T numerically singular.  Raises if solute reaches nodes it
+        cannot leave (no steady state exists).
+        """
+        from scipy.sparse import csgraph
+        n = lhs.shape[0]
+        off = (T - sp.diags(T.diagonal())).tocsr()
+        off.eliminate_zeros()
+        if off.nnz == 0:
+            return lhs, rhs
+        tol = rel_tol * float(np.abs(off.data).max())
+        colsum = np.asarray(T.sum(axis=0)).ravel()
+        feed = (off > tol).astype(np.int8)            # feed[i, j]: c_j feeds node i
+        src = np.flatnonzero(rhs != 0.0)
+
+        def _reach(adj, seeds):
+            # BFS from a virtual super-node linked to every seed.
+            if len(seeds) == 0:
+                return np.zeros(n, dtype=bool)
+            row = sp.csr_matrix((np.ones(len(seeds)), (np.zeros(len(seeds)), seeds)),
+                                shape=(1, n))
+            ext = sp.bmat([[adj, sp.csr_matrix((n, 1))],
+                           [row, sp.csr_matrix((1, 1))]], format='csr')
+            hit = np.zeros(n + 1, dtype=bool)
+            hit[csgraph.breadth_first_order(ext, n, directed=True,
+                                            return_predecessors=False)] = True
+            return hit[:n]
+
+        reached = _reach(feed.T.tocsr(), src)
+        sinks = np.union1d(np.asarray(bc_idx, dtype=int), np.flatnonzero(colsum < -tol))
+        drains = _reach(feed.tocsr(), sinks)
+        traps = np.flatnonzero(reached & ~drains)
+        if traps.size:
+            raise RuntimeError(
+                f"No steady state: solute reaches {traps.size} node(s) it cannot "
+                f"leave (e.g. {traps[:5].tolist()}); it would accumulate without bound.")
+
+        free = np.ones(n, dtype=bool)
+        free[np.asarray(bc_idx, dtype=int)] = False
+        pin = np.flatnonzero(free & ~reached)
+        if pin.size:
+            keep = np.ones(n)
+            keep[pin] = 0.0
+            K = sp.diags(keep)
+            lhs = (K @ lhs + sp.diags(1.0 - keep)).tocsr()
+            rhs = rhs.copy()
+            rhs[pin] = 0.0
+        return lhs, rhs
 
     # ------------------------------------------------------------------
     # Spatial transport operator (public, mode-sliced) for external assembly

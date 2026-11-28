@@ -1,16 +1,14 @@
 """
 The solutes: MechaSolutes against the reactions branch's transport (its needle,
 ``simulations/needle.py``) on GRANAP's ``NeedleAnatomy(seed=42)``, both fed the reactions' water flows (its needle's
-water state, scenario 1). The solute's σ is 0 and the air edges' flows 0 in the reactions' run, so that its problems
-r1, r2 and r12 vanish (Q-U1, Q-U2): the diffusion (every edge's), the volumes, the sinks, one implicit Euler step from
-a mesophyll pulse; with a photosynthetic source (the reactions' increment before the step, the port's equivalent
-source C V Δc / dt); with starch, against the reactions' operator in the coupled system with the reaction in the
-cells only (Q-U4: the reactions' runs it in the walls too, r4).
+water state, scenario 1) and its membranes' σ (the water's, which its solutes carry since 0978e5f; its air spaces out
+of the transport since 97b7140: its problems r1, r2, r3 and r12 fixed upstream): the diffusion (every edge's), the
+volumes, the sinks, one implicit Euler step from a mesophyll pulse; with a photosynthetic source (the reactions'
+increment before the step, the port's equivalent source C V Δc / dt); with starch, against the reactions' operator in
+the coupled system with the reaction in the cells only (Q-U4: the reactions' runs it in the walls too, r4).
 """
 import numpy as np
 import pytest
-
-from openalea.mecha.geometry import MEMBRANE
 
 from legacy_run import legacy_reactions_step
 from solute_case import D_APO, D_MEM, D_PD, DT, mesophyll_source, needle_case as _needle_case, port_step as _run
@@ -52,7 +50,8 @@ def test_sinks(needle_case):
 
 
 def test_one_step(needle_case):
-    """From the mesophyll pulse: every liquid node's sucrose to 1e-11 of the range, the mass to 1e-12."""
+    """From the mesophyll pulse, the membranes carrying (1 − σ) Q: every liquid node's sucrose to 1e-11 of the range,
+    the mass to 1e-12."""
     c = needle_case
     sucrose, _ = _run(c, c["reference"])
     reference = c["reference"]["c1"][c["index"]]
@@ -96,60 +95,6 @@ def test_one_step_with_starch(needle_case):
     r4 = abs(volume * (everywhere["starch1"] - reference["starch1"])).sum() / (volume * reference["starch1"]).sum()
     print(f"r4: the walls' reaction changes the starch mass by {r4:.3e} (relative)")
     assert r4 > 0.                                   # 0.61 at this step (plan §28a)
-
-
-def _difference(case, port, reference):
-    """The liquid nodes' sucrose difference, relative to the reference's range."""
-    reference = reference["c1"][case["index"]]
-    liquid = case["liquid"]
-    return abs(port - reference)[liquid].max() / abs(reference)[liquid].max()
-
-
-def _sigma_case(case, groups, osmotic_term):
-    """σ 0.7 for the reactions' solute on the cgroups *groups* (all: None) and for the port on the membranes whose
-    cell is of these cgroups: the reactions' step and the port's sucrose."""
-    data_structure = case["data_structure"]
-    view = data_structure.to_graph_view()
-    cgroup, path = np.asarray(data_structure.get("cgroup")), np.asarray(data_structure.get("network_path"))
-    cell_end = np.where(np.asarray(data_structure.get("compartment_type"))[view.tail] == 0, view.tail, view.head)
-    reference = legacy_reactions_step(case["organ"], d_apo=D_APO, d_pd=D_PD, d_mem=D_MEM, dt=DT,
-                                      solute_sigma={g: 0.7 for g in (range(40) if groups is None else groups)},
-                                      osmotic_term=osmotic_term)
-    on = (path == MEMBRANE) & (True if groups is None else np.isin(cgroup[cell_end], groups))
-    sucrose, _ = _run(case, reference, sigma=np.where(on, 0.7, 0.))
-    return sucrose, reference
-
-
-def test_one_step_with_reflection(needle_case):
-    """The solute's σ 0.7 on every membrane, the carried flow (1 − σ) Q: exact without the reactions' K σ Δπ added
-    to the flows (r1)."""
-    c = needle_case
-    sucrose, reference = _sigma_case(c, None, osmotic_term=False)
-    assert _difference(c, sucrose, reference) < 1e-11
-
-
-def test_reviewed_differences(needle_case):
-    """
-    The reactions' problems not ported, measured on this step (plan §28a), against the port with the same σ:
-        r1    the solute's σ 0.7 on every cgroup: the osmotic flow K σ Δπ counted twice
-        r2    σ 0.7 on the most frequent cgroup but the mesophyll's and the sinks', r1 removed: σ read on a wall's
-              end (its cgroup taken as the mesophyll's, 4) of the membranes stored cell → wall; latent here: the
-              reactions' graph yields every membrane wall → cell (its walls inserted first), so 0 to round-off
-        r12   the air edges' flows kept: the air nodes (Dirichlet 0) as sugar sinks; negligible on this water state
-    """
-    c = needle_case
-    cells = c["nodes"][(np.asarray(c["data_structure"].get("compartment_type"))[c["nodes"]] == 0) & c["liquid"]]
-    groups, counts = np.unique(np.asarray(c["data_structure"].get("cgroup"))[cells], return_counts=True)
-    free = ~np.isin(groups, (4, 11, 12, 13))                     # nor the sinks'
-    other = int(groups[free][np.argmax(counts[free])])
-    differences = {"r1": _difference(c, *_sigma_case(c, None, osmotic_term=True)),
-                   "r2": _difference(c, *_sigma_case(c, (other,), osmotic_term=False))}
-    reference = legacy_reactions_step(c["organ"], d_apo=D_APO, d_pd=D_PD, d_mem=D_MEM, dt=DT, air_flows=True)
-    sucrose, _ = _run(c, c["reference"])
-    differences["r12"] = _difference(c, sucrose, reference)
-    print(f"reviewed differences (max |Δc| / max c; r2 on cgroup {other}):",
-          {k: f"{v:.3e}" for k, v in differences.items()})
-    assert differences["r1"] > 1. and differences["r2"] < 1e-10 and differences["r12"] < 1e-10
 
 
 def test_one_step_with_storage_and_decay(needle_case):

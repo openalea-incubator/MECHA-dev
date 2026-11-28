@@ -263,20 +263,17 @@ def legacy_reactions_needle(organ, psi_air=-1.0E4, psi_xyl=-200.0, sigma=0.7):
 
 
 def legacy_reactions_step(organ, d_apo=0.1, d_pd=0.5, d_mem=1e-6, dt=0.1, c_pulse=50e-6, starch=None, cells_only=False,
-                          source=None, solute_sigma=None, osmotic_term=True, air_flows=False, reference=None,
-                          c_start=None, starch_start=None, psi_air=-1.0E4, psi_xyl=-200.0, sigma=0.7, storage=None,
+                          source=None, reference=None, c_start=None, starch_start=None, psi_air=-1.0E4, psi_xyl=-200.0, sigma=0.7, storage=None,
                           k_deg=0.0, theta=1.0):
     """
     One transport step of the reactions branch's needle (``simulations/needle.py``, NeedleDynamicSimulation), on the
-    water state of legacy_reactions_needle: its SoluteTransport ('full', SG, θ = 1), the solute's σ 0 and the air
-    edges' flows set to 0 (so that its problems r1, r2, r12 vanish, plan §28), its sinks and anchors, a pulse
-    c_pulse in the mesophyll; with *starch* = (k_syn, k_deg), its MultiSoluteTransport with an immobile starch (with
-    *cells_only*, the reaction in the liquid cells only: the port's Q-U4); with *solute_sigma* {cgroup: σ}, its
-    solute's σ (r1, r2), without its term K σ Δπ added to the flows if not *osmotic_term* (r1 removed); with
-    *air_flows*, the air edges' flows kept (r12); with
-    *source* {cell id: increment}, its photosynthetic increment before the step; from *c_start* (and *starch_start*)
-    instead of the pulse, on the water state *reference* (a previous step's, its air flows already as *air_flows*)
-    to chain steps; with *storage* (C_wall, C_cell), its capacitance's storage fractions, and *k_deg* (d⁻¹) its
+    water state of legacy_reactions_needle: its SoluteTransport ('full', SG, θ = 1), the solute carried × (1 − σ)
+    with each membrane's own σ, the water's, and the air spaces out of the transport (the reactions' fixes of r1, r2,
+    r3 and r12, 0978e5f and 97b7140), its sinks and anchors, a pulse c_pulse in the mesophyll; with *starch* =
+    (k_syn, k_deg), its MultiSoluteTransport with an immobile starch (with *cells_only*, the reaction in the liquid
+    cells only: the port's Q-U4); with *source* {cell id: increment}, its photosynthetic increment before the step;
+    from *c_start* (and *starch_start*) instead of the pulse, on the water state *reference* (a previous step's) to
+    chain steps; with *storage* (C_wall, C_cell), its capacitance's storage fractions, and *k_deg* (d⁻¹) its
     first-order degradation; *theta* its time step's θ. Returns dict(D, volumes, flows
     {(u, v): Q}, bc, c0, c1[, starch1]).
     """
@@ -290,14 +287,9 @@ def legacy_reactions_step(organ, d_apo=0.1, d_pd=0.5, d_mem=1e-6, dt=0.1, c_puls
     cap = {"dt": dt}
     if storage is not None:
         cap.update(C_wall=storage[0], C_cell=storage[1])
-    st = SoluteTransport(mecha, {"apo_wall": d_apo, "plasmodesmata": d_pd, "membrane": d_mem,
-                                 "sigma": dict(solute_sigma or {})}, cap,
+    st = SoluteTransport(mecha, {"apo_wall": d_apo, "plasmodesmata": d_pd, "membrane": d_mem}, cap,
                          mode="full", geometry=geometry, reaction_params={"k_deg": k_deg} if k_deg else None)
     D = st.build_diffusion_matrix(0, 0)
-    air = {(int(u), int(v)) for u, v, a in graph.edges(data=True) if a.get("path") in ("wall_air", "air_link")}
-    for edge in [] if air_flows else mecha.edge_flux_list[0][1]:
-        if (edge["source"], edge["target"]) in air or (edge["target"], edge["source"]) in air:
-            edge["flux"] = 0.0
     flows = {(int(e["source"]), int(e["target"])): float(e["flux"]) for e in mecha.edge_flux_list[0][1]}
     kinds = {}
     for node, data in graph.nodes(data=True):
@@ -340,18 +332,8 @@ def legacy_reactions_step(organ, d_apo=0.1, d_pd=0.5, d_mem=1e-6, dt=0.1, c_puls
             c_prev[i] += increment
     out = dict(D=D, volumes=geometry.node_volumes(0), flows=flows, bc=bc, c0=c0, kinds=kinds, network=network,
                reference=reference, extra=extra, isolated=isolated)
-    cm = network.cell_manager                     # r1's K σ Δπ: from the cells' and walls' π, 0 while solving
-    held = [] if osmotic_term else [o for o in list(cm) + [cm.get_wall_by_node_id(i) for i in range(nwj)]
-                                    if o is not None and getattr(o, "psi_os", None) is not None]
-    saved = [o.psi_os for o in held]
-    for o in held:
-        o.psi_os = 0.0
-    try:
-        s0 = np.zeros(c0.size) if starch_start is None else np.asarray(starch_start, dtype=float)
-        _legacy_solve(out, st, mecha, geometry, cap, bc, c_prev, s0, starch, cells_only, kinds, nwj, theta)
-    finally:
-        for o, value in zip(held, saved):
-            o.psi_os = value
+    s0 = np.zeros(c0.size) if starch_start is None else np.asarray(starch_start, dtype=float)
+    _legacy_solve(out, st, mecha, geometry, cap, bc, c_prev, s0, starch, cells_only, kinds, nwj, theta)
     return out
 
 

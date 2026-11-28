@@ -10,8 +10,8 @@ Two versions of MECHA are kept, frozen, beside the port, as its references:
   per-cell and per-wall factors; the port started from the ``to_metafspm`` branch at 2b995b2), with its tests in
   ``test/legacy/`` (its tutorials are in the ``develop`` branch's ``tutorials/``; developer tutorial 12 replaces them as
   the entry point to the port). Two of its tests read a reference file upstream never committed: skipped;
-- ``openalea.mecha.legacy_reactions``: the ``reactions`` branch at 4c9c8c2 (solute transport, needle transpiration,
-  calibration), with its seven simulation scripts in ``example/legacy_reactions/simulations/``.
+- ``openalea.mecha.legacy_reactions``: the ``reactions`` branch at d11a50a (solute transport, needle transpiration,
+  calibration), with its ten simulation scripts and its CellSet needle in ``example/legacy_reactions/simulations/``.
 
 Only their imports are rewritten. The port is compared with them in ``test/comparison/`` and ``example/comparison/``.
 Where the refactored legacy departs from the original MECHA (the MECHA v4 script, ``6_MECHAv4_SRS2025.py``, with its
@@ -800,14 +800,16 @@ The ``reactions`` branch
    * - r1
      - the osmotic volume flow counted twice in the advection: the edge flows already contain K σ Δπ, and the
        operator adds it again (``_build_osmotic_advection``)
-     - fixed: advection by the water's flow, × (1 − σ) on the membranes. On one step of the needle with σ 0.7:
-       :math:`\max|\Delta c| / \max c = 4.7`
+     - fixed: advection by the water's flow, × (1 − σ) on the membranes (4.7 times the range on one needle step with
+       σ 0.7). Fixed upstream too (0978e5f)
    * - r2
      - σ read on the wall's end of a membrane stored cell → wall, in the Scharfetter–Gummel operator
-     - fixed (one σ per membrane edge); latent on the needle (its graph stores every membrane wall → cell)
+     - fixed (one σ per membrane edge); latent on the needle (its graph stores every membrane wall → cell). Fixed
+       upstream too (0978e5f: σ read on the membrane itself)
    * - r3
      - two independent σ: the water's (presets, by rank) and the solute's (0.7 by cgroup)
-     - fixed: one reflection coefficient per membrane, the water's, for both
+     - fixed: one reflection coefficient per membrane, the water's, for both. Fixed upstream too (0978e5f; its
+       per-cgroup σ a fallback for a membrane without one)
    * - r4
      - the sucrose–starch reaction in the walls and junctions too, with the raw volumes
      - fixed: in the cells only (0.61 of the starch mass on one needle step)
@@ -840,7 +842,8 @@ The ``reactions`` branch
    * - r12
      - the vapour edges carry solute with their flows; the air nodes, without diffusion, are Dirichlet 0 and act as
        sugar sinks
-     - fixed: solutes on the liquid nodes only (2 × 10⁻¹² on one needle step)
+     - fixed: solutes on the liquid nodes only. Fixed upstream too (97b7140): the comparisons give both their own
+       σ and flows, one needle step to 2 × 10⁻¹² (``test_solutes.py``)
    * - ME-32
      - ``k_xyl`` and ``k_sieve`` default to 1.0 (10⁻⁶ in the refactored legacy before ``develop``; ``develop`` too has
        1.0)

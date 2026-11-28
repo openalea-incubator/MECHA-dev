@@ -3,12 +3,11 @@ The solute port against the reactions branch's transport, drawn (devplan_metafsp
 ``NeedleAnatomy(seed=42)`` and the reactions' needle water state (its flows given to both), one implicit Euler step
 of an hour, legacy | port | difference, on the liquid nodes:
 
-    pulse              from 50 µmol cm⁻³ in the mesophyll, σ_s 0, the air edges' flows 0 (r1, r2, r12 vanish)
+    pulse              from 50 µmol cm⁻³ in the mesophyll, the membranes carrying (1 − σ) Q with the water's σ (the
+                       reactions' fixes of r1, r2, r3, r12: 0978e5f, 97b7140)
     photosynthesis     the reactions' increment in the mesophyll (the port's source V Δc / dt), with starch (2, 1 d⁻¹)
                        in the cells only (its reaction's volumes restricted to them, the port's Q-U4): the sucrose,
                        then the starch
-    r1                 a reviewed difference: the solute's σ 0.7 on every membrane, the reactions' flows with K σ Δπ
-                       added a second time, against the port's (1 − σ) Q
     r4                 a reviewed difference: the reactions' starch reaction in the walls and junctions too
 
     python compare_solutes.py          (from MECHA-dev/example/comparison; figure in ./outputs/solutes_needle.png)
@@ -26,11 +25,8 @@ sys.path[:0] = [os.path.join(HERE, "..", "..", "test"), os.path.join(HERE, "..",
 from legacy_run import legacy_reactions_step                                   # noqa: E402
 from solute_case import DIFFUSIVITIES, mesophyll_source, needle_case, port_step  # noqa: E402
 
-from openalea.mecha.geometry import MEMBRANE                                  # noqa: E402
-
 STARCH = (2.0, 1.0)                    # d-1: synthesis, degradation (the reactions' diurnal runs')
 PHOTOSYNTHESIS = 5e-6                  # mol cm-3: their c_photo, at full light
-SIGMA = 0.7
 
 
 def cases(case):
@@ -46,11 +42,6 @@ def cases(case):
                                 source=mesophyll_source(case, photosynthesis, PHOTOSYNTHESIS))
     rows.append(("photosynthesis", "sucrose", photosynthesis["c1"], sucrose))
     rows.append(("photosynthesis", "starch", photosynthesis["starch1"], starch))
-
-    r1 = legacy_reactions_step(organ, **DIFFUSIVITIES, solute_sigma={mtg: SIGMA for mtg in range(40)})
-    data_structure = case["data_structure"]
-    sucrose, _ = port_step(case, r1, sigma=np.where(np.asarray(data_structure.get("network_path")) == MEMBRANE, SIGMA, 0.))
-    rows.append(("r1: K σ Δπ counted twice", "sucrose", r1["c1"], sucrose))
 
     r4 = legacy_reactions_step(organ, **DIFFUSIVITIES, starch=STARCH, cells_only=False,
                                source={i: PHOTOSYNTHESIS for i in reference["kinds"]["meso"]})

@@ -1,4 +1,4 @@
-MECHA's `reactions` branch (solute transport, calibration), frozen: `origin/reactions` at 4c9c8c2 (2026-10-15),
+MECHA's `reactions` branch (solute transport, calibration), frozen: `origin/reactions` at d11a50a (2026-11-26),
 verbatim. Only its internal imports are rewritten (`openalea.mecha.X` → `openalea.mecha.legacy_reactions.X`), so that
 it runs on its own beside the legacy (`openalea.mecha.legacy`, `origin/to_metafspm` at 2b995b2).
 

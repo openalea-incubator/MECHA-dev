@@ -12,10 +12,14 @@ post-processing step run one result at a time.
 Entry points
 ------------
 ``concentration_gif(res, path)``   transient cell concentration field (GIF)
-``peclet_gif(res, path)``          per-bond local Péclet field (GIF)
+``flow_network_plot(res, path, quantity)``  per-link arrows: 'solute' | 'water' | 'peclet'
+``flow_network_gif(res, path, quantity)``   same, animated over the stored snapshots
+``flow_decomposition(res)``        steady: water flux / Péclet split into transpiration and osmotic parts
+``flow_decomposition_plot(res, path)``  histograms of the Péclet parts
 ``mass_balance_plot(res, path)``   interior mass / mass-to-sink vs. time
 ``diurnal_flux_plot(res, path)``   j_w, j_s, j_s/j_w (+ starch) time series
 ``starch_comparison_plot(results, path)``  k_f × k_r sweep overlay
+``steady_metric_vs_ae_plot(results, path, metric)``  steady scalar (e.g. turnover) vs. A/E
 ``load_result(path)`` / ``load_results(dir_or_glob)``  load saved runs
 """
 
@@ -82,7 +86,8 @@ def anatomy_plot(res: SimResult, path: str) -> str:
 
     Reads the tissue cell-id arrays stored in ``res.extras`` (``tissue_meso``,
     ``tissue_strasburger``, ``tissue_phloem``, ``tissue_xylem``,
-    ``tissue_airspace``) and paints each cell polygon by its class.
+    ``tissue_airspace``, ``tissue_transfusion_parenchyma``,
+    ``tissue_transfusion_tracheid``) and paints each cell polygon by its class.
     """
     plt = _import_mpl()
     from matplotlib.patches import Patch
@@ -96,6 +101,8 @@ def anatomy_plot(res: SimResult, path: str) -> str:
         ('phloem',          'tissue_phloem',      '#377eb8'),
         ('xylem',           'tissue_xylem',       '#e41a1c'),
         ('airspace',        'tissue_airspace',    '#bdbdbd'),
+        ('transfusion parenchyma', 'tissue_transfusion_parenchyma', '#ff7f00'),
+        ('transfusion tracheid',   'tissue_transfusion_tracheid',   '#a65628'),
     ]
     other_color = '#f5f5dc'   # epidermis / cortex / unclassified
 
@@ -133,9 +140,10 @@ def anatomy_plot(res: SimResult, path: str) -> str:
 # ══════════════════════════════════════════════════════════════════════════════
 # Field-map GIF (concentration)
 # ══════════════════════════════════════════════════════════════════════════════
-def _render_cell_field_gif(gdf, concentration, node_of_cell, times, frac_to_sink,
+def _render_cell_field_gif(gdf, concentration, node_of_cell, times, series,
                            path, max_frames=150, fps=12, cmap='plasma',
-                           title='', cbar_label='', scale=1.0):
+                           title='', cbar_label='', scale=1.0,
+                           series_label='', series_unit='', series_scale=1.0):
     plt = _import_mpl()
     from matplotlib.animation import FuncAnimation, PillowWriter
 
@@ -145,7 +153,7 @@ def _render_cell_field_gif(gdf, concentration, node_of_cell, times, frac_to_sink
     idx = list(range(0, n, stride))
     if idx[-1] != n - 1:
         idx.append(n - 1)
-    vmax = float(np.nanpercentile(frames[-1] * scale, 99)) or 1.0
+    vmax = float(np.nanpercentile(frames[-1][node_of_cell] * scale, 99)) or 1.0
 
     gdf = gdf.copy()
     fig, ax = plt.subplots(figsize=(9, 7))
@@ -160,55 +168,13 @@ def _render_cell_field_gif(gdf, concentration, node_of_cell, times, frac_to_sink
         ax.set_aspect('equal', 'box')
         ax.set_xlabel('x (µm)'); ax.set_ylabel('y (µm)')
         t = '' if times is None else f't = {times[fi]:.3f} d'
-        s = ('' if frac_to_sink is None
-             else f'   |   to sink: {frac_to_sink[fi]*1e12:.4f} pmol')
+        s = ('' if series is None
+             else f'   |   {series_label}: {series[fi]*series_scale:.4g} {series_unit}'.rstrip())
         ax.set_title(f'{title}\n{t}{s}')
         return ax.collections
 
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(0.0, vmax))
     fig.colorbar(sm, ax=ax, label=cbar_label)
-    anim = FuncAnimation(fig, _draw, frames=len(idx), blit=False)
-    anim.save(path, writer=PillowWriter(fps=fps))
-    plt.close(fig)
-    return path
-
-
-def _render_peclet_gif(pe_segments, peclet, times, path, max_frames=150, fps=12):
-    plt = _import_mpl()
-    from matplotlib.animation import FuncAnimation, PillowWriter
-    from matplotlib.collections import LineCollection
-
-    frames = peclet if peclet.ndim == 2 else peclet[None, :]
-    n = frames.shape[0]
-    stride = max(1, n // max_frames)
-    idx = list(range(0, n, stride))
-    if idx[-1] != n - 1:
-        idx.append(n - 1)
-
-    finite = frames[np.isfinite(frames) & (frames > 0)]
-    vmin = float(np.percentile(finite, 1)) if finite.size else 1e-3
-    vmax = float(np.percentile(finite, 99)) if finite.size else 1.0
-    xs = pe_segments[:, :, 0]; ys = pe_segments[:, :, 1]
-
-    fig, ax = plt.subplots(figsize=(9, 7))
-    norm = plt.matplotlib.colors.LogNorm(vmin=max(vmin, 1e-6), vmax=max(vmax, 1e-3))
-
-    def _draw(k):
-        fi = idx[k]
-        ax.clear()
-        lc = LineCollection(pe_segments, cmap='coolwarm', norm=norm)
-        lc.set_array(np.clip(frames[fi], 1e-6, None))
-        lc.set_linewidth(0.8)
-        ax.add_collection(lc)
-        ax.set_xlim(xs.min(), xs.max()); ax.set_ylim(ys.min(), ys.max())
-        ax.set_aspect('equal', 'box')
-        ax.set_xlabel('x (µm)'); ax.set_ylabel('y (µm)')
-        t = '' if times is None else f't = {times[fi]:.3f} d'
-        ax.set_title(f'Per-bond local Péclet |A_edge|/D_edge\n{t}')
-        return [lc]
-
-    sm = plt.cm.ScalarMappable(cmap='coolwarm', norm=norm)
-    fig.colorbar(sm, ax=ax, label='local Péclet (log)')
     anim = FuncAnimation(fig, _draw, frames=len(idx), blit=False)
     anim.save(path, writer=PillowWriter(fps=fps))
     plt.close(fig)
@@ -228,6 +194,8 @@ def concentration_gif(res: SimResult, path: str, max_frames: int = 150,
         res.times, res.frac_to_sink, path,
         max_frames=max_frames, fps=fps, cmap=cmap,
         title='Needle sucrose transport', cbar_label='c (µM sucrose)', scale=1e6,
+        series_label=res.sink_label, series_unit=res.sink_unit,
+        series_scale=res.sink_scale,
     )
 
 
@@ -246,13 +214,292 @@ def starch_concentration_gif(res: SimResult, path: str, max_frames: int = 150,
     )
 
 
-def peclet_gif(res: SimResult, path: str, max_frames: int = 150,
-               fps: int = 12) -> str:
-    """Render the per-bond local Péclet field of a dynamic run as a GIF."""
-    if res.mode != 'dynamic':
-        raise ValueError("peclet_gif is only defined for dynamic runs.")
-    return _render_peclet_gif(res.pe_segments, res.peclet, res.times, path,
-                              max_frames=max_frames, fps=fps)
+# ══════════════════════════════════════════════════════════════════════════════
+# Per-link network arrows (solute flux / water flux / Péclet)
+# ══════════════════════════════════════════════════════════════════════════════
+# quantity → (extras key, label, unit)
+_FLOW_QUANTITIES = {
+    'solute': ('edge_solute', 'Sucrose flux', 'mol d⁻¹'),
+    'water':  ('edge_water',  'Water flux',   'cm³ d⁻¹'),
+    'peclet': ('edge_peclet', 'Local Péclet (1−σ)F/D_e', '–'),
+    'water_evapo':  ('edge_evapo',       'Transpiration-driven water flux', 'cm³ d⁻¹'),
+    'water_osmo':   ('edge_osmo',        'Sucrose-osmotic water flux',      'cm³ d⁻¹'),
+    'water_base':   ('edge_water_base',  'Background-osmotic water flux',   'cm³ d⁻¹'),
+    'peclet_evapo': ('edge_peclet_evapo', 'Péclet, transpiration part', '–'),
+    'peclet_osmo':  ('edge_peclet_osmo',  'Péclet, sucrose-osmotic part', '–'),
+    'peclet_base':  ('edge_peclet_base',  'Péclet, background-osmotic part', '–'),
+}
+_BG = '#0d0d1a'
+
+
+def _flow_series(res: SimResult, quantity: str):
+    """(segments, path codes, snapshot times, (n_snap,E) signed values) for a quantity."""
+    if quantity not in _FLOW_QUANTITIES:
+        raise ValueError(f"quantity must be one of {tuple(_FLOW_QUANTITIES)}; got {quantity!r}")
+    key = _FLOW_QUANTITIES[quantity][0]
+    seg, code, vals = (res.get_extra('edge_segments'), res.get_extra('edge_path'),
+                       res.get_extra(key))
+    if seg is None or code is None or vals is None:
+        raise ValueError(f"SimResult has no per-link snapshots ('{key}'); re-run the simulation.")
+    vals = np.atleast_2d(np.asarray(vals, dtype=float))
+    t = res.get_extra('edge_t')
+    return seg, np.asarray(code), (np.zeros(len(vals)) if t is None else np.asarray(t)), vals
+
+
+def _resolve_scale(filter_links: bool, tol_decades: float, log_decades):
+    """(tol, span): drop links below ref_max·10^-tol; log width span (0 → linear)."""
+    tol = float(tol_decades) if filter_links else None
+    if log_decades is None:
+        log_decades = tol if tol else 4.0
+    return tol, float(log_decades)
+
+
+def _keep_mask(vals, ref_max, tol):
+    a = np.abs(np.nan_to_num(vals, nan=0.0))
+    if ref_max <= 0.0:
+        return np.zeros(a.shape, dtype=bool)
+    return a > (ref_max * 10.0 ** (-tol) if tol is not None else 0.0)
+
+
+def _draw_flow_frame(ax, seg, code, vals, ref_max, tol, log_decades, title):
+    """Draw one snapshot: width/alpha ∝ |value| / ref_max, arrow = sign (u→v if > 0)."""
+    from needle import EDGE_PATHS
+    from openalea.mecha.legacy_reactions.utils.network_export import _draw_edge_vectors
+
+    a = np.abs(np.nan_to_num(vals, nan=0.0))
+    keep = _keep_mask(vals, ref_max, tol)
+    if ref_max <= 0.0:
+        mag = np.zeros_like(a)
+    elif log_decades:
+        mag = np.clip(1.0 + np.log10(np.maximum(a, 1e-300) / ref_max) / log_decades, 0.0, 1.0)
+    else:
+        mag = np.clip(a / ref_max, 0.0, 1.0)
+
+    path_data = {pt: [] for pt in EDGE_PATHS}
+    # Kept links at the bottom of the window get mag≈0; floor them so they still draw.
+    for k in np.nonzero(keep)[0]:
+        u, v = seg[k]
+        src, dst = (u, v) if vals[k] >= 0 else (v, u)
+        path_data[EDGE_PATHS[int(code[k])]].append((src, dst, max(float(mag[k]), 1e-3)))
+
+    ax.set_facecolor(_BG)
+    ax.set_aspect('equal')
+    _draw_edge_vectors(ax, path_data, seg.reshape(-1, 2))
+    ax.set_title(title, color='white', fontsize=11)
+
+
+def _flow_title(quantity, t, vals, code, ref_max, tol, log_decades):
+    from needle import EDGE_PATHS
+    _, label, unit = _FLOW_QUANTITIES[quantity]
+    a = np.abs(np.nan_to_num(vals, nan=0.0))
+    scale = f"log {log_decades:g} dec" if log_decades else "linear"
+    shown = int(_keep_mask(vals, ref_max, tol).sum())
+    filt = f", |·| > 1e-{tol:g}·max" if tol is not None else ""
+    head = (f"{label} [{unit}] – links, t = {t:.2f} d   (ref max = {ref_max:.2e}, {scale})\n"
+            f"shown {shown} of {a.size} links{filt}")
+    if quantity.startswith('peclet'):
+        fin = np.isfinite(vals)
+        stats = "   ".join(
+            f"{pt}: |Pe|>1 in {100*np.mean(a[(code == i) & fin] > 1):.0f}%"
+            for i, pt in enumerate(EDGE_PATHS) if np.any((code == i) & fin))
+    else:
+        stats = "   ".join(f"Σ|·| {pt}: {a[code == i].sum():.2e}"
+                           for i, pt in enumerate(EDGE_PATHS))
+    return f"{head}\n{stats}"
+
+
+def flow_network_plot(res: SimResult, path: Optional[str] = None,
+                      quantity: str = 'solute', step: int = -1, ax=None,
+                      filter_links: bool = True, tol_decades: float = 2.0,
+                      log_decades: Optional[float] = None) -> Optional[str]:
+    """Per-link arrows on apo / membrane / PD links, styled like MECHA's ``plot_flow_network``.
+
+    ``quantity``: 'solute' (sucrose flux), 'water' (volume flux) or 'peclet'
+    (signed local Péclet). ``step`` indexes the stored snapshots (``extras['edge_t']``).
+    ``filter_links`` drops links with |value| ≤ max·10^-``tol_decades``.
+    ``log_decades``: log width span; None → ``tol_decades`` (4 if unfiltered), 0 → linear.
+    Output format follows the extension of ``path`` ('.pdf' keeps arrows as vectors).
+    """
+    plt = _import_mpl()
+    seg, code, times, series = _flow_series(res, quantity)
+    vals = series[step]
+    ref_max = float(np.nanmax(np.abs(vals))) if np.isfinite(vals).any() else 0.0
+    tol, span = _resolve_scale(filter_links, tol_decades, log_decades)
+
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=(12, 12), facecolor=_BG)
+    _draw_flow_frame(ax, seg, code, vals, ref_max, tol, span,
+                     _flow_title(quantity, float(times[step]), vals, code, ref_max, tol, span))
+    if own_fig:
+        fig.tight_layout()
+        if path is not None:
+            fig.savefig(path, dpi=150, bbox_inches='tight', facecolor=_BG)
+        plt.close(fig)
+    return path
+
+
+def flow_network_gif(res: SimResult, path: str, quantity: str = 'solute',
+                     max_frames: int = 60, fps: int = 4,
+                     filter_links: bool = True, tol_decades: float = 2.0,
+                     log_decades: Optional[float] = None) -> str:
+    """Animate the per-link snapshots of ``quantity`` (one frame per stored snapshot).
+
+    Width/alpha and the filter share ONE reference (max over all frames), so frames
+    are comparable. Filter/scale options as in ``flow_network_plot``.
+    """
+    plt = _import_mpl()
+    from matplotlib.animation import FuncAnimation, PillowWriter
+
+    seg, code, times, series = _flow_series(res, quantity)
+    n = series.shape[0]
+    stride = max(1, n // max_frames)
+    idx = list(range(0, n, stride))
+    if idx[-1] != n - 1:
+        idx.append(n - 1)
+    finite = np.abs(series[np.isfinite(series)])
+    ref_max = float(finite.max()) if finite.size else 0.0
+    tol, span = _resolve_scale(filter_links, tol_decades, log_decades)
+
+    fig, ax = plt.subplots(figsize=(10, 10), facecolor=_BG)
+
+    def _draw(k):
+        fi = idx[k]
+        ax.clear()
+        _draw_flow_frame(ax, seg, code, series[fi], ref_max, tol, span,
+                         _flow_title(quantity, float(times[fi]), series[fi], code,
+                                     ref_max, tol, span))
+        return []
+
+    anim = FuncAnimation(fig, _draw, frames=len(idx), blit=False)
+    anim.save(path, writer=PillowWriter(fps=fps), savefig_kwargs={'facecolor': _BG})
+    plt.close(fig)
+    return path
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Steady state: superposition split of the water flow (transpiration / osmotic)
+# ══════════════════════════════════════════════════════════════════════════════
+def flow_decomposition(res: SimResult, sim=None) -> dict:
+    """Split the steady per-link water flux and Péclet number by driver.
+
+    At the converged sucrose field c* the water problem is linear, so
+    F = F_base + F_evapo + F_osmo with
+      F_base  : E = 0, background Ψ_os only (untracked solutes),
+      F_evapo : (E, background) − F_base   → transpiration-driven,
+      F_osmo  : (E = 0, background − RT·c*) − F_base → sucrose-osmotic.
+    The Péclet number (1−σ)F/D_e splits the same way.  Results are added to
+    ``res.extras`` (``edge_evapo``, ``edge_osmo``, ``edge_water_base`` and the
+    ``edge_peclet_*`` counterparts, shape (1, E)) plus scalar ``closure_residual``
+    (max|F − Σ parts| / max|F|) and flux-weighted ``peclet_evapo`` / ``peclet_osmo``
+    / ``peclet_base``.  ``sim`` is rebuilt from ``res.params`` when omitted.
+    """
+    from needle import Experiment, NeedleSimulation, NeumannBC, get_geometry_base
+
+    if res.mode != 'steady':
+        raise ValueError("flow_decomposition needs a steady-state result.")
+    if sim is None:
+        exp = Experiment.from_params(res.params)
+        sim = NeedleSimulation(exp, get_geometry_base(exp.anatomy.seed), verbose=False)
+    exp, mecha = sim.exp, sim.mecha
+    if not isinstance(exp.bc, NeumannBC):
+        raise ValueError("flow_decomposition supports NeumannBC (prescribed E) only.")
+    h, nwj, n_cells = exp.anatomy.h_idx, sim.nwj, sim.n_cells
+    manager = mecha.network.cell_manager
+    c_star = np.asarray(res.concentration, dtype=float).ravel()
+
+    sim._init_edge_record()
+    mecha._distribute_transpiration_flow(0.0)
+    mecha.water_flux(h=h, verbose=False)
+    baseline = np.array([c.psi_os if c.psi_os is not None else 0.0 for c in manager])
+
+    def solve(flow, c_cells):
+        mecha._distribute_transpiration_flow(flow)
+        manager.set_osmotic_from_concentration(c_cells, nwj, exp.t_kelvin, baseline)
+        mecha.water_flux(h=h, use_stored_psi_os=True, verbose=False)
+        return sim._edge_water_peclet()
+
+    zero = np.zeros(n_cells)
+    c_cells = c_star[nwj: nwj + n_cells]
+    w0, p0 = solve(0.0, zero)
+    w1, p1 = solve(sim.flow_trans, zero)
+    w2, p2 = solve(0.0, c_cells)
+    w_tot, p_tot = solve(sim.flow_trans, c_cells)
+
+    parts_w = {'base': w0, 'evapo': w1 - w0, 'osmo': w2 - w0}
+    parts_p = {'base': p0, 'evapo': p1 - p0, 'osmo': p2 - p0}
+    ref = float(np.max(np.abs(w_tot))) or 1.0
+    closure = float(np.max(np.abs(w_tot - sum(parts_w.values())))) / ref
+
+    stored = res.get_extra('edge_water')
+    if stored is not None:
+        mismatch = float(np.max(np.abs(np.asarray(stored[-1], float) - w_tot))) / ref
+        if mismatch > 1e-3:
+            import warnings
+            warnings.warn(f"Rebuilt total water flux differs from stored edge_water by "
+                          f"{mismatch:.1e} (relative); check that params match the run.")
+
+    J = np.asarray(res.extras['edge_solute'][-1], dtype=float)
+
+    def mean_pe(pe):
+        ok = np.isfinite(pe) & (J != 0.0)
+        w = np.abs(J[ok])
+        return float(np.sum(w * np.abs(pe[ok]) * np.sign(J[ok] * pe[ok])) / w.sum()) \
+            if w.size and w.sum() > 0 else float('nan')
+
+    out = {}
+    for k in parts_w:
+        wkey = 'edge_water_base' if k == 'base' else f'edge_{k}'
+        out[wkey] = parts_w[k][None, :].astype(np.float32)
+        out[f'edge_peclet_{k}'] = parts_p[k][None, :].astype(np.float32)
+        out[f'peclet_{k}'] = np.asarray(mean_pe(parts_p[k]))
+    out['closure_residual'] = np.asarray(closure)
+    res.extras.update(out)
+    return out
+
+
+def flow_decomposition_plot(res: SimResult, path: str, bins: int = 60) -> str:
+    """Per-path histograms of the Péclet parts, weighted by |sucrose flux|.
+
+    Sign: > 0 water carries sucrose along its own direction, < 0 against it.
+    Requires ``flow_decomposition(res)`` first.
+    """
+    from needle import EDGE_PATHS
+    plt = _import_mpl()
+    e = res.extras
+    if 'edge_peclet_evapo' not in e:
+        raise ValueError("Run flow_decomposition(res) first.")
+    J = np.asarray(e['edge_solute'][-1], dtype=float)
+    code = np.asarray(e['edge_path'])
+    parts = [('evapo', 'transpiration', '#e41a1c'), ('osmo', 'sucrose-osmotic', '#377eb8'),
+             ('base', 'background-osmotic', '#999999')]
+    paths = [p for p in ('plasmodesmata', 'membrane', 'wall')
+             if np.any((code == EDGE_PATHS.index(p)) & (J != 0))]
+    fig, axes = plt.subplots(1, len(paths), figsize=(5 * len(paths), 4), squeeze=False)
+    for ax, p in zip(axes[0], paths):
+        m = (code == EDGE_PATHS.index(p)) & (J != 0)
+        for key, label, color in parts:
+            pe = np.asarray(e[f'edge_peclet_{key}'][-1], dtype=float)
+            ok = m & np.isfinite(pe)
+            if not ok.any():
+                continue
+            signed = np.abs(pe[ok]) * np.sign(J[ok] * pe[ok])
+            ax.hist(signed, bins=bins, weights=np.abs(J[ok]) / np.abs(J[ok]).sum(),
+                    histtype='step', lw=1.5, color=color,
+                    label=f"{label} (mean {float(e[f'peclet_{key}']):+.3g})"
+                    if p == 'plasmodesmata' else label)
+        ax.axvline(0.0, color='k', lw=0.5)
+        ax.set_title(p)
+        ax.set_xlabel('signed Péclet (+ along sucrose flux)')
+    axes[0][0].set_ylabel('|sucrose flux| fraction')
+    axes[0][0].legend(fontsize=8)
+    fig.suptitle(f"E={res.param('transpiration_E')} mmol/m²/s, "
+                 f"A={res.param('assimilation_A')} µmol/m²/s – "
+                 f"closure residual {float(e['closure_residual']):.1e}")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    return path
 
 
 def mass_balance_plot(res: SimResult, path: str) -> str:
@@ -266,8 +513,10 @@ def mass_balance_plot(res: SimResult, path: str) -> str:
     ax1.set_xlabel('t (d)'); ax1.set_ylabel('interior solute mass (pmol)', color='b')
     ax1.tick_params(axis='y', labelcolor='b')
     ax2 = ax1.twinx()
-    ax2.plot(res.times, np.asarray(res.frac_to_sink) * 1e12, 'r--', label='to sink')
-    ax2.set_ylabel('cumulative mass to sink (pmol)', color='r')
+    ax2.plot(res.times, np.asarray(res.frac_to_sink) * res.sink_scale, 'r--',
+             label=res.sink_label)
+    unit = f' ({res.sink_unit})' if res.sink_unit else ''
+    ax2.set_ylabel(f'{res.sink_label}{unit}', color='r')
     ax2.tick_params(axis='y', labelcolor='r')
     fig.suptitle('Solute mass balance')
     fig.tight_layout()
@@ -294,8 +543,8 @@ def diurnal_flux_plot(res: SimResult, path: str) -> str:
     with np.errstate(divide='ignore', invalid='ignore'):
         ratio = np.where(np.abs(j_w) > 0, j_s / j_w, np.nan)
 
-    period  = float(res.params.get('period', 1.0))
-    g_phase = float(res.params.get('g_phase', 0.0))
+    period  = float(res.param('period', 1.0))
+    g_phase = float(res.param('g_phase', 0.0))
 
     n_panels = 4 if m_s is not None else 3
     fig, axes = plt.subplots(n_panels, 1, figsize=(9, 3 * n_panels), sharex=True)
@@ -363,8 +612,8 @@ def diel_starch_plot(res: SimResult, path: str) -> str:
     with np.errstate(divide='ignore', invalid='ignore'):
         ratio = np.where(np.abs(j_w) > 0, j_s / j_w, np.nan)
 
-    period  = float(res.params.get('period', 1.0))
-    g_phase = float(res.params.get('g_phase', 0.0))
+    period  = float(res.param('period', 1.0))
+    g_phase = float(res.param('g_phase', 0.0))
 
     fig, axes = plt.subplots(5, 1, figsize=(9, 14), sharex=True)
     ax_k, ax_jw, ax_js, ax_st, ax_rat = axes
@@ -427,8 +676,8 @@ def starch_comparison_plot(results: list[SimResult], path: str) -> str:
     fig, axes = plt.subplots(4, 1, figsize=(10, 12), sharex=True)
     ax_jw, ax_js, ax_st, ax_rat = axes
 
-    period  = float(results[0].params.get('period', 1.0))
-    g_phase = float(results[0].params.get('g_phase', 0.0))
+    period  = float(results[0].param('period', 1.0))
+    g_phase = float(results[0].param('g_phase', 0.0))
 
     def _night_bands(ax, t):
         tt = np.linspace(t[0], t[-1], 2000)
@@ -446,8 +695,9 @@ def starch_comparison_plot(results: list[SimResult], path: str) -> str:
         m_s = np.asarray(m_s) if m_s is not None else np.zeros_like(j_s)
         with np.errstate(divide='ignore', invalid='ignore'):
             ratio = np.where(np.abs(j_w) > 0, j_s / j_w, np.nan)
-        kf  = res.params.get('k_starch_syn', 0.0)
-        kr  = res.params.get('k_starch_deg', 0.0)
+        starch = res.params.get('starch') or {}
+        kf  = starch.get('k_syn', res.params.get('k_starch_syn', 0.0))
+        kr  = starch.get('k_deg', res.params.get('k_starch_deg', 0.0))
         lbl = f"k_f={kf:.1f}, k_r={kr:.1f}"
 
         for ax in axes:
@@ -467,6 +717,101 @@ def starch_comparison_plot(results: list[SimResult], path: str) -> str:
 
     fig.suptitle('Diurnal needle: sucrose ↔ starch sweep  (k_f, k_r)')
     fig.tight_layout(rect=(0, 0, 1, 0.98))
+    fig.savefig(path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    return path
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Assimilation/Export budget plots
+# ══════════════════════════════════════════════════════════════════════════════
+
+def budget_plot(res, path: str) -> str:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    e, t = res.extras, res.times
+    fig, ax = plt.subplots(3, 1, figsize=(8, 9), sharex=True)
+    ax[0].plot(t, e['q_prod'] * 1e9, 'k--', label='production')
+    ax[0].plot(t, e['j_s'] * 1e9, label='export (total)')
+    ax[0].plot(t, e['j_strasburger'] * 1e9, label='→ Strasburger')
+    ax[0].plot(t, e['j_phloem'] * 1e9, label='→ sieve cells')
+    ax[0].set_ylabel('sucrose flux [nmol/d]')
+    ax[0].legend()
+    ax[1].plot(t, e['ratio_inst'], label='instantaneous')
+    ax[1].plot(t, e['ratio_cum'], label='cumulative')
+    ax[1].axhline(1.0, color='k', lw=0.5)
+    ax[1].set_ylabel('export / production [-]')
+    ax[1].legend()
+    ax[2].plot(t, res.interior_mass * 1e9)
+    ax[2].set_ylabel('stored sucrose [nmol]')
+    ax[2].set_xlabel('time [d]')
+    fig.suptitle(f"E={res.param('transpiration_E')} mmol/m²/s, "
+                 f"A={res.param('assimilation_A')} µmol/m²/s, "
+                 f"coupling={res.params.get('coupling', {}).get('type', '?')}")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Steady-state metric vs. A/E across experiments
+# ══════════════════════════════════════════════════════════════════════════════
+# metric → (axis label, scale applied to the stored value)
+_STEADY_METRIC_LABELS = {
+    'turnover':           ('turnover time [d]', 1.0),
+    'loading_resistance': ('loading resistance [d cm⁻³]', 1.0),
+    'max_assimilation':   ('max. assimilation [µmol m⁻² s⁻¹]', 1.0),
+    'load_fraction':      ('symplastic loading fraction [-]', 1.0),
+    'mean_peclet':        ('flux-weighted Péclet [-]', 1.0),
+    'c_meso_mean':        ('mean mesophyll sucrose [mM]', 1e6),
+    'q_load':             ('sink uptake [nmol d⁻¹]', 1e9),
+}
+
+
+def _steady_value(res: SimResult, metric: str) -> float:
+    if metric in res.extras:
+        return float(np.asarray(res.extras[metric]))
+    val = getattr(res, metric, None)
+    if val is None:
+        raise KeyError(f"{metric!r} not found in extras or attributes of {res.params.get('label')!r}.")
+    return float(val)
+
+
+def steady_metric_vs_ae_plot(results, path: str, metric: str = 'turnover',
+                             logy: bool = False) -> str:
+    """Plot a steady-state scalar ``metric`` against A/E for each experiment.
+
+    ``results``: list of steady ``SimResult`` or dict {series label: list}, each
+    series drawn as its own line. A/E uses A [µmol m⁻² s⁻¹] / E [mmol m⁻² s⁻¹]
+    → mmol mol⁻¹. ``metric`` is any key of ``res.extras`` (e.g. STEADY_METRICS)
+    or a scalar ``SimResult`` attribute such as 'q_load'.
+    """
+    plt = _import_mpl()
+    groups = results if isinstance(results, dict) else {None: results}
+    label, scale = _STEADY_METRIC_LABELS.get(metric, (metric, 1.0))
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    for name, group in groups.items():
+        ae, val = [], []
+        for res in group:
+            if res.mode != 'steady':
+                raise ValueError(f"{res.params.get('label')!r} is not a steady-state result.")
+            ae.append(float(res.param('assimilation_A')) / float(res.param('transpiration_E')))
+            val.append(_steady_value(res, metric) * scale)
+        order = np.argsort(ae)
+        ax.plot(np.asarray(ae)[order], np.asarray(val)[order], 'o-', label=name)
+
+    ax.set_xlabel('A / E  [mmol mol⁻¹]')
+    ax.set_ylabel(label)
+    if logy:
+        ax.set_yscale('log')
+    if not (len(groups) == 1 and None in groups):
+        ax.legend()
+    ax.grid(alpha=0.3)
+    ax.set_title(f'Steady state: {metric} vs. A/E')
+    fig.tight_layout()
     fig.savefig(path, dpi=150, bbox_inches='tight')
     plt.close(fig)
     return path

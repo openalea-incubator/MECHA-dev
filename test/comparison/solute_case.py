@@ -61,7 +61,8 @@ def port_step(case, reference, starch=(0., 0.), source=None, sigma=None, c_start
               storage=(1., 1.), k_decay=0.):
     """
     The port's step on the reactions' flows (*reference*: a legacy_reactions_step's), from its initial
-    concentrations (or *c_start*, *starch_start*: by legacy index), σ 0 (or *sigma* per edge), the rates *starch*
+    concentrations (or *c_start*, *starch_start*: by legacy index), the reactions' membranes' σ (or *sigma* per
+    edge), the rates *starch*
     (d⁻¹), the source *source* (mol d⁻¹, per DataStructure node), the storage fractions *storage* (walls, cells) and
     the first-order loss *k_decay* (d⁻¹). Returns the section's sucrose and starch.
     """
@@ -70,7 +71,7 @@ def port_step(case, reference, starch=(0., 0.), source=None, sigma=None, c_start
     for e, (a, b) in zip(edges, case["ends"]):
         Q[e] = flows.get((a, b), -flows.get((b, a), 0.))
     data_structure.set("flow", Q)
-    data_structure.set("reflection_coefficient", np.zeros(data_structure.n_edges()) if sigma is None else sigma)
+    data_structure.set("reflection_coefficient", membrane_sigma(case, reference) if sigma is None else sigma)
     for name, start in (("sucrose", reference["c0"] if c_start is None else c_start), ("starch", starch_start)):
         values = np.zeros(data_structure.n_nodes())
         if start is not None:
@@ -82,6 +83,18 @@ def port_step(case, reference, starch=(0., 0.), source=None, sigma=None, c_start
     case["solutes"].k_decay = k_decay
     case["solutes"]()
     return np.asarray(data_structure.get("sucrose"))[nodes].copy(), np.asarray(data_structure.get("starch"))[nodes].copy()
+
+
+def membrane_sigma(case, reference):
+    """The reactions' membranes' σ (its water scenario 1's, which its solutes carry since 0978e5f) on the port's
+    edges, 0 on the others."""
+    sigma = reference["reference"]["scenarios"][1]["sigma"]
+    values = np.zeros(case["data_structure"].n_edges())
+    for e, (a, b) in zip(case["edges"], case["ends"]):
+        value = sigma.get((int(a), int(b)), sigma.get((int(b), int(a))))
+        if value is not None:
+            values[e] = value
+    return values
 
 
 def mesophyll_source(case, reference, increment):
