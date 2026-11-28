@@ -9,7 +9,7 @@ from openalea.mecha.component import MechaHydraulics
 from openalea.mecha.geometry import MEMBRANE
 from openalea.mecha.osmotic import MechaOsmoticPresets
 
-from plants import anatomy_data_structure, root
+from plants import anatomy_data_structure, needle, needle_anatomy_component, root
 
 SOIL = -1000.                                          # hPa
 UNIFORM = dict(os_cortex=-500., osmotic_sieve=-500., osmotic_left_soil=-500., osmotic_right_soil=-500.,
@@ -92,3 +92,26 @@ def test_osmotic_uptake_against_the_cells(presets, plain):
     _, ds0, _, _ = plain
     assert data_structure.get("root_uptake").sum() > ds0.get("root_uptake").sum()
     assert (data_structure.get("standard_uptake") > ds0.get("standard_uptake")).all()
+
+
+@pytest.mark.parametrize("rules", [1., 2.])
+def test_a_needles_transfusion_tissue_takes_the_mesophylls_reflection(rules):
+    """The presets on a needle (presets_sections 2): its transfusion tissue's membranes (cgroups 17, 18) the
+    mesophyll's σ with the original's rules (1), 0 with the legacy's (2: its rules know no transfusion tissue; the
+    reactions branch remaps it to the mesophyll in misco_steady.py)."""
+    g, data_structure, anatomy = anatomy_data_structure(needle(), needle_anatomy_component())
+    data_structure.register("barrier", np.ones(data_structure.n_nodes()), location="node")
+    presets = MechaOsmoticPresets(data_structure=data_structure)
+    presets.presets_sections, presets.presets_rules, presets.s_factor = 2., rules, 0.7
+    presets()
+    view = data_structure.to_graph_view()
+    path = np.asarray(data_structure.get("network_path"))
+    compartment_type, cgroup = np.asarray(data_structure.get("compartment_type")), np.asarray(data_structure.get("cgroup"))
+    tissue = np.asarray(data_structure.get("tissue"), dtype=object)
+    cell = np.where(compartment_type[view.tail] == 0, view.tail, view.head)
+    sigma = np.asarray(data_structure.get("reflection_coefficient"))
+    membrane = path == MEMBRANE
+    transfusion = membrane & np.isin(cgroup[cell], (17, 18))
+    mesophyll = membrane & (tissue[cell] == "mesophyll")
+    assert transfusion.sum() > 0 and np.unique(sigma[mesophyll]).tolist() == [0.7]
+    assert np.unique(sigma[transfusion]).tolist() == ([0.7] if rules == 1. else [0.])

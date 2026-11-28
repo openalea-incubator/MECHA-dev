@@ -1162,6 +1162,12 @@ What ``develop`` (945b2be) adds to the refactored legacy, and the behaviours fou
        concentration ≠ 0 seeds the reach, as the legacy's right-hand side. The needle's steady state against the
        legacy's to 4.5 × 10⁻¹², and both refuse walls and membranes at 10⁻²⁰ cm² d⁻¹ on the same 4741 nodes
        (``test_solutes.py``)
+   * - d26
+     - a needle's transfusion parenchyma and tracheids (cgroups 17, 18): MECHA's presets have no rule for them, so
+       their membranes' σ is 0 and sucrose leaks into walls with no steady exit; the ``reactions`` branch's
+       ``misco_steady.py`` remaps them to the mesophyll (cgroup 4) for every rule
+     - corrected: their membranes take the mesophyll's σ (``presets_rules`` 1; 2 the legacy's 0), their cgroup kept
+       otherwise (``test_osmotic_component.py``)
 
 
 Constants
