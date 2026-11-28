@@ -132,3 +132,51 @@ def test_crank_nicolson(needle_case):
         np.testing.assert_allclose(sucrose[liquid], expected[liquid], rtol=0, atol=1e-11 * abs(expected).max())
     finally:
         c["solutes"].solute_theta = 1.
+
+
+def _steady(case, d_apo, d_mem):
+    """The steady state on the reactions' flows, a source of 1e-12 mol d⁻¹ in each mesophyll cell: the legacy's
+    SoluteTransport.solve without a time step, and the port's solute_solve 3 (the legacy's concentrations, or the
+    error each raises)."""
+    from openalea.mecha.legacy_reactions.utils.solute_transport import SoluteGeometry, SoluteTransport
+    reference = case["reference"]
+    mecha = reference["reference"]["mecha"]
+    transport = SoluteTransport(mecha, {"apo_wall": d_apo, "plasmodesmata": D_PD, "membrane": d_mem}, None,
+                                mode="full", geometry=SoluteGeometry(mecha))
+    rhs = np.zeros(transport._matrix_size)
+    rhs[reference["kinds"]["meso"]] = -1e-12
+    by_legacy = dict(zip(case["index"].tolist(), case["nodes"].tolist()))
+    source = np.zeros(case["data_structure"].n_nodes())
+    source[[by_legacy[i] for i in reference["kinds"]["meso"]]] = 1e-12
+    solutes = case["solutes"]
+    solutes.solute_solve, solutes.d_apoplast, solutes.d_membrane = 3., d_apo, d_mem
+    try:
+        outcome = []
+        for solve in (lambda: transport.solve(0, 0, 1, rhs, boundary_conditions=reference["bc"], scheme="sg"),
+                      lambda: _run(case, reference, source=source)[0]):
+            try:
+                outcome.append(solve())
+            except RuntimeError as error:
+                outcome.append(error)
+        return outcome
+    finally:
+        solutes.solute_solve, solutes.d_apoplast, solutes.d_membrane = 1., D_APO, D_MEM
+
+
+def test_steady_state(needle_case):
+    """The steady state on the reactions' flows (develop's and the reactions' solve without a time step; the port's
+    solute_solve 3): every liquid node's sucrose to 1e-11 of the range."""
+    c = needle_case
+    legacy, port = _steady(c, D_APO, D_MEM)
+    legacy = legacy[c["index"]]
+    liquid = c["liquid"]
+    np.testing.assert_allclose(port[liquid], legacy[liquid], rtol=0, atol=1e-11 * abs(legacy[liquid]).max())
+
+
+def test_no_steady_state(needle_case):
+    """Walls and membranes at 1e-20 cm² d⁻¹ (the reactions' misco_steady.py): the sucrose the water carries to the
+    evaporating walls cannot leave them, no steady state; both raise, on the same 4741 nodes (dcd2da6's
+    _pin_unreached, the port's unreached_nodes)."""
+    legacy, port = _steady(needle_case, 1e-20, 1e-20)
+    assert isinstance(legacy, RuntimeError) and isinstance(port, RuntimeError)
+    assert "4741 node(s)" in str(legacy) and "4741 node(s)" in str(port)

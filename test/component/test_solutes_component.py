@@ -9,7 +9,7 @@ import pytest
 from openalea.mecha.component import MechaHydraulics
 from openalea.mecha.geometry import INTERCELLULAR_TYPES, MEMBRANE
 from openalea.mecha.osmotic import MechaOsmoticPresets
-from openalea.mecha.solutes import GAS_CONSTANT, MechaSolutes, edge_weights
+from openalea.mecha.solutes import GAS_CONSTANT, MechaSolutes, edge_weights, unreached_nodes
 
 from plants import anatomy_data_structure, root
 
@@ -156,3 +156,25 @@ def test_no_sucrose_in_the_roots_air_spaces(rule):
         assert gained[free].sum() == pytest.approx(SOURCE * cortex.sum() - sunk, rel=1e-8)
     if rule == 2.:
         assert liquid[air].all() and (c[air] > 0).any()
+
+
+def test_unreached_nodes_and_traps():
+    """The steady state's reach (the reactions' _pin_unreached): a chain 0 – 1 – 3, the source at 0, 3 held; node 2
+    hangs on 1 by a coupling of 1e-20 of the others (round-off): unreached, held at 0. Without the held node, the
+    sucrose reaches 0, 1 and 3 and cannot leave them: traps; a first-order loss on 1 drains them again. A node held at
+    a concentration ≠ 0 is a source."""
+    incidence = np.array([[1., 0., 0.], [-1., 1., 1.], [0., 0., -1.], [0., -1., 0.]])   # edges 0→1, 1→3, 1→2
+    weights = np.array([1., 1., 1e-20])
+    source = np.array([1., 0., 0., 0.])
+    unreached, trap = unreached_nodes(incidence, weights, weights, np.zeros(4), source,
+                                      np.array([False, False, False, True]), np.zeros(4))
+    assert unreached.tolist() == [False, False, True, False] and not trap.any()
+    unreached, trap = unreached_nodes(incidence, weights, weights, np.zeros(4), source, np.zeros(4, dtype=bool),
+                                      np.zeros(4))
+    assert trap.tolist() == [True, True, False, True] and unreached.tolist() == [False, False, True, False]
+    _, trap = unreached_nodes(incidence, weights, weights, np.array([0., 1., 0., 0.]), source, np.zeros(4, dtype=bool),
+                              np.zeros(4))
+    assert not trap.any()
+    held = np.array([False, False, False, True])                     # a held node at 1 is a source too
+    unreached, _ = unreached_nodes(incidence, weights, weights, np.zeros(4), np.zeros(4), held, np.array([0., 0., 0., 1.]))
+    assert unreached.tolist() == [False, False, True, False]

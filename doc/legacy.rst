@@ -1154,6 +1154,14 @@ What ``develop`` (945b2be) adds to the refactored legacy, and the behaviours fou
        solutes behind. 2 reproduces the legacy's (``LEGACY_OPTIONS``, every solute comparison). No sucrose ever in a
        root air space, over three steps at barriers 0 and 1, the mass conserved; with 2, sucrose reaching them
        (``test_solutes_component.py``)
+   * - d25
+     - the steady state's unreached nodes (``reactions`` dcd2da6, ``SoluteTransport._pin_unreached``): the nodes no
+       solute reaches through couplings above 10⁻¹² of the largest held at 0, an error where it reaches nodes it
+       cannot leave
+     - ported: ``unreached_nodes``, the steady state's ``unreached_node`` held at 0, per section; a node held at a
+       concentration ≠ 0 seeds the reach, as the legacy's right-hand side. The needle's steady state against the
+       legacy's to 4.5 × 10⁻¹², and both refuse walls and membranes at 10⁻²⁰ cm² d⁻¹ on the same 4741 nodes
+       (``test_solutes.py``)
 
 
 Constants

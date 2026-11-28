@@ -608,6 +608,13 @@ term: :math:`S + I\,c_b - \big(\sum J + k_\text{syn} V c - k_\text{deg} V s + k_
 positive, the sucrose leaves the network there (a sink); negative, it enters (a source held at a concentration). At a
 steady state, the held nodes' fluxes and the liquid boundary's carry away the sources.
 
+**The steady state on given flows** (``solute_solve`` 3, ``_steady_transport``): the step's balance without its time
+and storage terms, on the flows given. A node no sucrose reaches, along couplings above :math:`10^{-12}` of the
+section's largest (its sources and its held nodes at a concentration upstream: ``unreached_nodes``), is held at 0
+(``unreached_node``): a wall at a diffusivity of round-off size would otherwise make the system singular. Sucrose
+reaching nodes without a way out (no held node, first-order loss or boundary outflow downstream) has no steady state:
+an error names the section and the nodes (the reactions' ``_pin_unreached``, dcd2da6).
+
 **The coupled steady state** (``solute_solve`` 2, ``_steady_coupled``; the reactions' ``coupled_water_solute_solve``):
 each root section's standard problem with the osmotic drives of :math:`\pi_c = \pi_{c,0} - R T c` on its cells
 (:math:`\pi_0` the presets' potential without the sucrose's, ``osmotic_baseline``), and the steady sucrose on that

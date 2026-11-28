@@ -29,7 +29,7 @@ membrane end), r3 (two σ: here the membranes' one), r4 (starch in the walls), r
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.sparse import bmat, diags
+from scipy.sparse import bmat, csgraph, csr_matrix, diags
 
 from openalea.metafspm.coupling.component import input_variable, state_variable
 from openalea.metafspm.solve.decorator import (boundary_set, graph_jacobian, graph_output, graph_system, node_balance,
@@ -128,6 +128,51 @@ def edge_weights(De, F, upwind=False):
     a = np.where(diffusive, De * Bm, De + np.maximum(F, 0.))
     b = np.where(diffusive, De * Bp, De - np.minimum(F, 0.))
     return a, b
+
+
+def unreached_nodes(incidence, tail_weight, head_weight, loss, source, held, held_value,
+                    relative_tolerance=1e-12):
+    """
+    The steady state's nodes no sucrose reaches, and its traps (the reactions' SoluteTransport._pin_unreached,
+    dcd2da6), on one graph: the transport couples node i to node j where c_j enters i's balance by more than
+    *relative_tolerance* × the largest coupling (a weaker coupling is round-off for the solver: a wall at d_apoplast
+    ≈ 0). The sucrose reaches the nodes downstream of a *source* (mol d⁻¹, ≠ 0) or of a *held* node at a
+    *held_value* ≠ 0; it can leave a node upstream of a held node or of a *loss* (cm³ d⁻¹ > 0: the first-order loss,
+    the boundary's outflow). Returns (unreached, trap):
+    the nodes not held that no sucrose reaches (their steady concentration 0), and those it reaches without being
+    able to leave (no steady state: it accumulates without bound).
+    """
+    B = csr_matrix(incidence)
+    transport = (B @ diags(tail_weight) @ B.maximum(0).T - B @ diags(head_weight) @ (-B).maximum(0).T).tocsr()
+    feeding = -(transport - diags(transport.diagonal()))                  # feeding[i, j] > 0: c_j enters i's balance
+    feeding.eliminate_zeros()
+    n = B.shape[0]
+    held = np.asarray(held, dtype=bool)
+    seeds = (np.asarray(source) != 0) | (held & (np.asarray(held_value) != 0))
+    if feeding.nnz == 0:
+        return ~held & ~seeds, np.zeros(n, dtype=bool)
+    coupled = (feeding > relative_tolerance * float(abs(feeding.data).max())).astype(np.int8).tocsr()
+
+    def reach(adjacency, seeds):
+        """The nodes reached from *seeds* along *adjacency* (adjacency[i, j]: from i to j), the seeds included."""
+        found = np.zeros(n, dtype=bool)
+        if seeds.size:
+            labels = csgraph.breadth_first_order(_with_super_node(adjacency, seeds), n, directed=True,
+                                                 return_predecessors=False)
+            found[labels[labels < n]] = True
+        return found
+
+    reached = reach(coupled.T.tocsr(), np.flatnonzero(seeds))                      # from j to the i it feeds
+    exits = np.flatnonzero(held | (np.asarray(loss) > 0))
+    drained = reach(coupled, exits)                                                 # back from the exits
+    return ~held & ~reached, reached & ~drained & ~held
+
+
+def _with_super_node(adjacency, seeds):
+    """*adjacency* with a node n linked to every seed (one breadth-first search from all of them)."""
+    n = adjacency.shape[0]
+    row = csr_matrix((np.ones(seeds.size), (np.zeros(seeds.size, dtype=np.int64), seeds)), shape=(1, n))
+    return bmat([[adjacency, csr_matrix((n, 1))], [row, csr_matrix((1, 1))]], format="csr")
 
 
 def membrane_permeation(lipid, aquaporin, aquaporin_factor, lamella_resistance, d_apoplast) -> np.ndarray:
@@ -322,6 +367,10 @@ class MechaSolutes(MechaSections):
     steady_node: float = state_variable(**_doc("", "1 on the nodes of the steady state on given flows (solute_solve "
                                                    "3)"), default=0., scale=SCALES.Compartment, location="node",
                                         kind="descriptor")
+    unreached_node: float = state_variable(**_doc("", "1 on the steady state's nodes no sucrose reaches (solute_solve "
+                                                      "3: no source upstream, along couplings above 1e-12 of the "
+                                                      "largest), held at 0"), default=0.,
+                                           scale=SCALES.Compartment, location="node", kind="descriptor")
     coupled_node: float = state_variable(**_doc("", "1 on the nodes of the sections solving the coupled steady state "
                                                     "(solute_solve 2)"), default=0., scale=SCALES.Compartment,
                                          location="node", kind="descriptor")
@@ -506,6 +555,39 @@ class MechaSolutes(MechaSections):
                 "decay_rate", np.where(liquid, P_node["k_decay"] * volume, 0.),
                 "boundary_outflow", boundary_outflow, "boundary_source", boundary_inflow * P_node["c_boundary"])
 
+    @rate(include_inactive=True)
+    def _unreached_node(self, steady_node, tail_weight, head_weight, decay_rate, boundary_outflow, sucrose_source,
+                        boundary_source, sucrose_sink, sucrose_sink_value) -> np.ndarray:
+        """Per section, on the steady state's nodes (solute_solve 3), those no sucrose reaches, held at 0
+        (unreached_nodes); a section where sucrose reaches nodes it cannot leave has no steady state: an error naming
+        it and the nodes."""
+        data_structure = self.data_structure
+        view = data_structure.to_graph_view()
+        steady = np.asarray(steady_node) > 0
+        out = np.zeros(steady.size)
+        if not steady.any():
+            return out
+        B = view.incidence.tocsr()
+        source = np.asarray(sucrose_source, dtype=float) + np.asarray(boundary_source, dtype=float)
+        loss = np.asarray(decay_rate, dtype=float) + np.asarray(boundary_outflow, dtype=float)
+        for segment, (nodes, edges, _) in self.section_geometries().items():
+            nodes = nodes[steady[nodes]]
+            if not nodes.size:
+                continue
+            inside = np.isin(view.tail[edges], nodes) & np.isin(view.head[edges], nodes)
+            edges = edges[inside]
+            unreached, trap = unreached_nodes(B[nodes][:, edges], np.asarray(tail_weight)[edges],
+                                              np.asarray(head_weight)[edges], loss[nodes], source[nodes],
+                                              np.asarray(sucrose_sink)[nodes] > 0,
+                                              np.asarray(sucrose_sink_value)[nodes])
+            if trap.any():
+                ids = data_structure.entity_ids("node")[nodes[trap]]
+                raise RuntimeError(f"MechaSolutes, section {segment}: no steady state (solute_solve 3): the sucrose "
+                                   f"reaches {int(trap.sum())} node(s) it cannot leave (e.g. {ids[:5].tolist()}), "
+                                   "where it would accumulate without bound")
+            out[nodes[unreached]] = 1.
+        return out
+
     def _sinks(self, compartment_type, cgroup, tissue):
         """The reactions' needle sinks: per section, its Strasburger cells (cgroup 12) if it has any, else its phloem
         (cgroup 11); and its xylem (cgroup 13)."""
@@ -619,6 +701,7 @@ class MechaSolutes(MechaSections):
 
         sinks = boundary_set(where={"sucrose_sink": ">0"}, condition="dirichlet", value="sucrose_sink_value",
                              field="sucrose")
+        unreached = boundary_set(where={"unreached_node": ">0"}, condition="dirichlet", value=0., field="sucrose")
 
         @graph_jacobian
         def _jacobian(self, tail_weight, head_weight, decay_rate, boundary_outflow):
