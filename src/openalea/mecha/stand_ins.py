@@ -184,13 +184,16 @@ class Photosynthesis(FunctionalComponent):
     its plant's assimilation) × the section's green area (the architecture's: Adel's elements'), its carbon as
     sucrose (12 per sucrose) × sucrose_carbon_fraction, the share exported as sucrose (1: all the fixed carbon, an
     upper bound; the starch MechaSolutes makes from it in the cells is not to be counted here), spread over the
-    section's mesophyll cells by their volume (the reactions branch's _distribute_assimilates, b038c20). A section
+    section's mesophyll cells by their volume (the reactions branch's _distribute_assimilates, b038c20): by their
+    area, a protoplast's volume being its area × its section's height (MechaHydraulics' node_volume), so that it
+    needs only the anatomy (and runs before the hydraulics, or with them in MechaWaterAndSolutes). A section
     assimilating without mesophyll raises.
     """
     tissue: object = input_variable(**_doc("", "the protoplast's tissue (None: a wall or a junction)"),
                                     by="Anatomy", scale=SCALES.Compartment, location="node", kind="descriptor")
-    node_volume: float = input_variable(**_doc("cm3", "MechaHydraulics'"), by="Hydraulics", default=0.,
-                                        scale=SCALES.Compartment, location="node", kind="non_inertial_extensive")
+    cell_area: float = input_variable(**_doc("mm2", "the protoplast's area in the section (0: apoplast)"),
+                                      by="Anatomy", default=0., scale=SCALES.Compartment, location="node",
+                                      kind="descriptor")
     green_area: float = input_variable(**_doc("m2", "the section's green area (the architecture's: Adel's elements')"),
                                        by="Architecture", default=0., scale=SCALES.SubOrgan, kind="extensive")
     An: float = input_variable(**_doc("µmol m-2 s-1", "the section's net CO2 assimilation (a gas-exchange model's; NaN: "
@@ -205,7 +208,7 @@ class Photosynthesis(FunctionalComponent):
     sucrose_production: float = state_variable(**_doc("mol d-1", "the sucrose the section's mesophyll produces"),
                                                default=0., scale=SCALES.SubOrgan, kind="extensive")
     sucrose_source: float = state_variable(**_doc("mol d-1", "sucrose produced in the node (its share of its "
-                                                             "section's, by volume, on the mesophyll cells)"),
+                                                             "section's, by volume (area), on the mesophyll cells)"),
                                            default=0., scale=SCALES.Compartment, location="node", kind="extensive")
 
     @rate(include_inactive=True)
@@ -217,10 +220,11 @@ class Photosynthesis(FunctionalComponent):
                 * np.asarray(sucrose_carbon_fraction, dtype=float) / CARBONS_PER_SUCROSE)
 
     @rate(include_inactive=True)
-    def _sucrose_source(self, sucrose_production, tissue, node_volume) -> np.ndarray:
-        """Each section's production on its mesophyll cells, by volume (conserved)."""
+    def _sucrose_source(self, sucrose_production, tissue, cell_area) -> np.ndarray:
+        """Each section's production on its mesophyll cells, by volume: by area, the section's height the same for
+        all its cells (conserved)."""
         data_structure = self.data_structure
-        weight = np.where(np.asarray(tissue, dtype=object) == "mesophyll", np.asarray(node_volume, dtype=float), 0.)
+        weight = np.where(np.asarray(tissue, dtype=object) == "mesophyll", np.asarray(cell_area, dtype=float), 0.)
         total = data_structure.map_to(weight, "node", "SubOrgan", "sum")
         production = np.asarray(sucrose_production, dtype=float)
         missing = (production != 0) & ~(total > 0)
