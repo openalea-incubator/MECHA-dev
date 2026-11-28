@@ -757,6 +757,13 @@ Inputs, outputs and scenarios
        ``standard_psi_sieve`` 1.1 × 10⁴ hPa by default (``BCs.xml``'s; NaN: none, kr NaN), ``standard_sieve_flow``
        in its place when given; kr is defined at every barrier (``test_standard_problem.py``,
        ``test_root_apex.py``). The comparisons give the port the legacy's default, NaN
+   * - ME-46
+     - the layer rows (``NetworkBuilder``, ``create_layer_discretization``): where two incomplete cortex ranks are each
+       closer to the previous row than to the next rank, their weighted distance is written at
+       ``distance_from_center[j]``, one past the list's end: an IndexError (``develop`` and ``reactions`` until
+       d11a50a; reached by the reactions' CellSet needle). The first of the two ranks takes the next row although its
+       distance is counted in the previous one's (kept, an upstream question)
+     - fixed as d11a50a (``osmotic.legacy_rows``, ``distance[j - 1]``; ``test_simulation.py``)
    * - ME-27
      - its own GRANAR cellset XML builder: cell areas as polygons through the wall midpoints and junctions (0.77 % less
        area than the true outlines), wall positions moving the mean epidermis distance by 0.05 %. On GRANAR's

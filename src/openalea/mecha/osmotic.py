@@ -105,7 +105,7 @@ def legacy_rows(n_layer, layer_dist):
                             j += 1
                         else:
                             rank_to_row[i2] = j - 1
-                            distance[j] = ((n_layer[i1] * layer_dist[i1] + n_layer[i2] * layer_dist[i2]
+                            distance[j - 1] = ((n_layer[i1] * layer_dist[i1] + n_layer[i2] * layer_dist[i2]
                                             + n_ref * dist_ref) / (n_layer[i1] + n_layer[i2] + n_ref))
                             rank_to_row[i2 + 1] = j
                             distance.append(layer_dist[i2 + 1])

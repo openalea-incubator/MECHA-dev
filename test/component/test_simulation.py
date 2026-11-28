@@ -101,6 +101,23 @@ def test_an_incomplete_outer_cortex_layer():
     assert cortex.sum() > 0 and np.isfinite(np.asarray(data_structure.get("osmotic_potential"))[cortex]).all()
 
 
+def test_two_incomplete_cortex_layers_merge_into_the_previous_row():
+    """Two incomplete cortex ranks, each closer to the previous row than to the next rank: the previous row's
+    distance becomes their weighted mean with it (reactions d11a50a: NetworkBuilder wrote it one row too far, an
+    IndexError; doc/legacy.rst, ME-46). The rows are the legacy's: the second rank joins the previous row, the first
+    the next one (its distance counted in the previous row's: an upstream question)."""
+    from openalea.mecha.osmotic import N_RANKS, legacy_rows
+    n_layer, layer_dist = np.zeros(N_RANKS), np.zeros(N_RANKS)
+    n_layer[[3, 2]] = 20, 30                                    # the endodermis, the epidermis
+    layer_dist[[3, 2]] = 50., 130.
+    n_layer[40:44] = 10, 2, 2, 10                               # a complete row, two incomplete ranks, a complete row
+    layer_dist[40:44] = 100., 95., 94., 60.
+    rank_to_row, distance, _ = legacy_rows(n_layer, layer_dist)
+    row = rank_to_row[40]
+    assert rank_to_row[42] == row and rank_to_row[41] == rank_to_row[43] == row + 1
+    assert distance[int(row)] == (2 * 95. + 2 * 94. + 10 * 100.) / 14 and distance[int(row) + 1] == 60.
+
+
 def test_the_run_configuration_is_the_scenes():
     """compute= (metafspm's Compute) is the Scene's run configuration."""
     from openalea.metafspm.compute import Compute
