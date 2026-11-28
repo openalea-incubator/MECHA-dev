@@ -50,6 +50,7 @@ from openalea.mecha.postprocess import flow_decomposition
 from openalea.mecha.root_system import RootSystemConductance
 from openalea.mecha.solutes import MechaSolutes
 from openalea.mecha.stand_ins import Development, Photosynthesis, Transpiration, UniformSoil, development_parameters
+from openalea.mecha.water_and_solutes import MechaWaterAndSolutes
 
 # MECHA's main parameters, by the pathway they act on
 MAIN_PARAMETERS = ("kw", "kmb", "kaqp", "kpl", "kw_casparian", "kw_suberin_in", "kw_suberin_out", "thickness",
@@ -282,6 +283,15 @@ class _NeedleInTheLight(CompositeModel):
              "hydraulics": MechaHydraulics, "photosynthesis": Photosynthesis, "solutes": MechaSolutes}
 
 
+class _CoupledNeedleInTheLight(CompositeModel):
+    """The same needle, its water and sucrose at their coupled steady state (MechaWaterAndSolutes)."""
+    initiators = (Needle, GranapAnatomy)
+    from_scale, nodes, wiring = "SubOrgan", "Compartment", junction_rules
+
+    parts = {"anatomy": GranapAnatomy, "transpiration": Transpiration, "presets": MechaOsmoticPresets,
+             "photosynthesis": Photosynthesis, "water_and_solutes": MechaWaterAndSolutes}
+
+
 @dataclass
 class NeedleResult:
     """A needle at steady state: its *summary* (a pandas Series), its *scene* (metafspm's)."""
@@ -301,7 +311,8 @@ class NeedleResult:
         transpiration's, the sucrose's osmotic pull, the rest), its share of the water crossing the needle's
         membranes and the flux-weighted Péclet number it gives the sucrose (> 0: the sucrose moves with that water)."""
         model = self.model
-        parts = flow_decomposition(model.presets, model.hydraulics, model.solutes)
+        water = getattr(model, "water_and_solutes", None)
+        parts = flow_decomposition(model.presets, water or model.hydraulics, water or model.solutes)
         membranes = np.asarray(self.data_structure.get("network_path")) == 0
         total = sum(np.abs(parts[name][membranes]).sum() for name in ("base", "transpiration", "osmotic")) or 1.
         names = {"transpiration": "transpiration", "osmotic": "sucrose's osmotic pull", "base": "the rest"}
@@ -312,14 +323,16 @@ class NeedleResult:
 
 def simulate_needle(transpiration: float = 1.7, assimilation: float = 3.6, elements: int = 1,
                     element_length: float = 2e-3, parameters: dict = None, anatomy: dict = None,
-                    collar_psi: float = -200., compute=None) -> NeedleResult:
+                    collar_psi: float = -200., coupled: bool = False, compute=None) -> NeedleResult:
     """
     A pine needle in the light (the reactions branch's misco_steady.py, the port's way): *elements* sections of
     *element_length* m (GRANAP's needle, seed 42; *anatomy* its parameters), the twig's xylem at *collar_psi* (hPa)
     at its base. It transpires *transpiration* (mmol m-2 s-1) and fixes *assimilation* (µmol CO2 m-2 s-1) over its
     green area (its elements' lateral surface); the fixed carbon becomes sucrose in the mesophyll, which the phloem
     and the xylem take up. The sucrose is solved at steady state on the water's flows (the water solved first,
-    without the sucrose's osmotic pull: drivers() measures that pull on the result).
+    without the sucrose's osmotic pull: drivers() measures that pull on the result); *coupled*: the water and the
+    sucrose at their coupled steady state (MechaWaterAndSolutes: the sucrose's osmotic potentials in the water's
+    flows).
     *parameters*: MECHA's (hydraulics, presets, solutes: e.g. {"sucrose_carbon_fraction": 0.5, "d_plasmodesmata":
     0.3}).
 
@@ -328,11 +341,12 @@ def simulate_needle(transpiration: float = 1.7, assimilation: float = 3.6, eleme
     loading resistance (d cm⁻³), the flux-weighted Péclet number.
     """
     scenario = dict(NEEDLE, **(parameters or {}), collar_psi=collar_psi, transpiration_rate=transpiration,
-                    assimilation=assimilation, solute_solve=3., leaf_elements=elements,
+                    assimilation=assimilation, solute_solve=2. if coupled else 3., leaf_elements=elements,
                     leaf_element_length=element_length)
     if anatomy is not None:
         scenario["leaf_anatomy"] = dict(anatomy)
-    scene = Scene(planting([Planting()], _NeedleInTheLight, scenario), compute=compute)
+    model = _CoupledNeedleInTheLight if coupled else _NeedleInTheLight
+    scene = Scene(planting([Planting()], model, scenario), compute=compute)
     scene.run()
     data_structure = scene.populations[0].data_structure
     get = lambda name: np.asarray(data_structure.get(name), dtype=float)

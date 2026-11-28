@@ -85,7 +85,8 @@ Step by step, for newcomers to the model, to plant hydraulics or to Python model
 10. [Scaling one tissue](example/tutorials/user/10_scaling_one_tissue.ipynb): the aquaporins of one tissue, closed
    walls, dead fibres, given cell by cell or wall by wall;
 11. [A pine needle in the light](example/tutorials/user/11_needle_in_the_light.ipynb): a needle's transpiration and
-   photosynthesis per leaf area, where its sugar goes (the phloem, by which path, how fast), with more light.
+   photosynthesis per leaf area, where its sugar goes (the phloem, by which path, how fast), with more light, and
+   with the sugar pulling water (its water and sugar solved together).
 
 ## For developers
 

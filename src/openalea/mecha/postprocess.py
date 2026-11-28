@@ -183,32 +183,43 @@ def flow_decomposition(presets, hydraulics, solutes) -> dict:
                        boundary's terms: the collar, the soil, the Kelvin walls' offset),
         transpiration  the transpiration's (with the presets' potentials), minus base,
         osmotic        the sucrose's −R T c the water was solved with (the step's start sucrose in a lagged step,
-                       its end's at a fixed point; without transpiration), minus base.
+                       its end's at a fixed point and in MechaWaterAndSolutes' coupled steady state; without
+                       transpiration), minus base.
+    *hydraulics* and *solutes* may be one MechaWaterAndSolutes: its parts are then solved by its plant problem
+    alone (its rates, then _plant_problem), the coupled solve not run again.
     Returns {part: flows (per edge, cm³ d⁻¹)}, {f"peclet_{part}": the edges' Péclet numbers, the part's flow × the
     carried fraction over the diffusion conductance (NaN: none)}, {f"mean_peclet_{part}": per section, weighted by
     the sucrose's flows (as MechaSolutes' mean_peclet)} and "closure", max |F − Σ parts| / max |F|. The presets' and
     the hydraulics' variables are put back as they were solved.
     """
+    from openalea.mecha.water_and_solutes import MechaWaterAndSolutes
+    coupled = isinstance(hydraulics, MechaWaterAndSolutes)
     data_structure = hydraulics.data_structure
     view = data_structure.to_graph_view()
     transpiration = np.asarray(data_structure.get("leaf_transpiration"), dtype=float).copy()
     sucrose_potential = np.asarray(data_structure.get("sucrose_osmotic_potential"), dtype=float).copy()
-    solved_with = np.asarray(data_structure.get("osmotic_potential"), dtype=float).copy()   # the water's
+    solved_with = np.asarray(data_structure.get("osmotic_potential"), dtype=float).copy()   # the water's (lagged)
     total = np.asarray(data_structure.get("flow"), dtype=float).copy()
-    solved = {name: np.array(data_structure.get(name), copy=True) for component in (presets, hydraulics)
+    solved = {name: np.array(data_structure.get(name), copy=True) for component in (presets, hydraulics, solutes)
               for name, spec in component.variable_specs.items()
               if spec.role == "state_variable" and data_structure.has(name)}
 
     def flows(with_transpiration, osmotic_potential):
         data_structure.set("leaf_transpiration", transpiration if with_transpiration else np.zeros_like(transpiration))
         data_structure.set("osmotic_potential", osmotic_potential)
-        hydraulics()
+        if coupled:
+            hydraulics._call(stages=("rate",))
+            hydraulics._plant_problem()
+        else:
+            hydraulics()
         return np.asarray(data_structure.get("flow"), dtype=float).copy()
 
     try:
         data_structure.set("sucrose_osmotic_potential", np.zeros_like(sucrose_potential))
         presets()                                                   # the presets' potentials, without the sucrose's
         baseline = np.asarray(data_structure.get("osmotic_potential"), dtype=float).copy()
+        if coupled:                                                 # the coupled sucrose's (its end's)
+            solved_with = baseline + sucrose_potential
         base = flows(False, baseline)
         parts = {"base": base, "transpiration": flows(True, baseline) - base,
                  "osmotic": flows(False, solved_with) - base}

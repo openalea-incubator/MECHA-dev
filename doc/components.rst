@@ -9,6 +9,8 @@ in :doc:`equations`.
 
 .. metafspm-component:: openalea.mecha.solutes.MechaSolutes
 
+.. metafspm-component:: openalea.mecha.water_and_solutes.MechaWaterAndSolutes
+
 .. metafspm-component:: openalea.mecha.osmotic.MechaOsmoticPresets
 
 .. metafspm-component:: openalea.mecha.root_system.RootSystemConductance

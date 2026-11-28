@@ -51,11 +51,16 @@ def _row_scales(B, conductance, air_tail_conductance, air_head_conductance, soil
                 axial_boundary_conductance, diffusion_conductance, decay_rate):
     """(water, sucrose): each node's total water conductance (its edges', its boundaries'), and its total diffusion
     conductance and loss rate (cm³ d⁻¹; 1 where none), that the coupled balances are divided by."""
-    magnitude = abs(B)
-    water = (np.asarray(magnitude @ (conductance + air_tail_conductance + air_head_conductance)).reshape(-1)
+    water = (np.asarray(abs(B) @ (conductance + air_tail_conductance + air_head_conductance)).reshape(-1)
              + soil_conductance + axial_boundary_conductance)
-    sucrose = np.asarray(magnitude @ diffusion_conductance).reshape(-1) + decay_rate
-    return np.where(water > 0, water, 1.), np.where(sucrose > 0, sucrose, 1.) / SUCROSE_RESIDUAL_SCALE
+    return np.where(water > 0, water, 1.), sucrose_row_scale(B, diffusion_conductance, decay_rate)
+
+
+def sucrose_row_scale(B, diffusion_conductance, decay_rate):
+    """Each node's total diffusion conductance and loss rate (cm³ d⁻¹; 1 where none), over SUCROSE_RESIDUAL_SCALE:
+    a coupled steady state's sucrose balance divided by it is in µmol cm⁻³."""
+    sucrose = np.asarray(abs(B) @ diffusion_conductance).reshape(-1) + decay_rate
+    return np.where(sucrose > 0, sucrose, 1.) / SUCROSE_RESIDUAL_SCALE
 
 
 def bernoulli(x):
@@ -111,6 +116,51 @@ def liquid_boundary_exchange(incidence, flow, counted, liquid):
     """
     along_edges = np.asarray(incidence @ np.where(counted, np.asarray(flow, dtype=float), 0.)).ravel()
     return (np.where(liquid, np.maximum(-along_edges, 0.), 0.), np.where(liquid, np.maximum(along_edges, 0.), 0.))
+
+
+def coupled_flow_derivatives(B, conductance, reflection_coefficient, osmotic_slope, air_tail_conductance,
+                             air_head_conductance):
+    """coupled_flow's derivatives (edges × nodes): in the potentials, and in the concentrations (through π)."""
+    flow_psi = (diags(conductance) @ B.T + diags(air_tail_conductance) @ B.maximum(0).T
+                - diags(air_head_conductance) @ (-B).maximum(0).T)
+    flow_sucrose = -diags(conductance * reflection_coefficient) @ B.T @ diags(osmotic_slope)
+    return flow_psi, flow_sucrose
+
+
+def coupled_sucrose_balance(B, F, sucrose, diffusion_conductance, carried_fraction, upwind_edge, water_edge,
+                            boundary_concentration, decay_rate, sucrose_source):
+    """The steady sucrose's balance on the water's flows *F* (mol d⁻¹): B q + (k V + O) c − s − b, q the
+    Scharfetter–Gummel (or upwind) fluxes of the solvent drag's flows, O and b the liquid boundary's outflow and the
+    solute its inflow brings."""
+    a, b = edge_weights(diffusion_conductance, carried_fraction * F, upwind_edge > 0)
+    q = a * np.asarray(B.maximum(0).T @ sucrose).reshape(-1) - b * np.asarray((-B).maximum(0).T @ sucrose).reshape(-1)
+    outflow, inflow = liquid_boundary_exchange(B, F, water_edge > 0, np.isfinite(boundary_concentration))
+    return (np.asarray(B @ q).reshape(-1) + (decay_rate + outflow) * sucrose - sucrose_source
+            - inflow * np.nan_to_num(boundary_concentration))
+
+
+def coupled_sucrose_jacobian(B, F, sucrose, flow_psi, flow_sucrose, diffusion_conductance, carried_fraction,
+                             upwind_edge, water_edge, boundary_concentration, decay_rate):
+    """coupled_sucrose_balance's derivatives (nodes × nodes), in the potentials and in the concentrations: the
+    fluxes' own, and through their weights' flows and the liquid boundary's exchange (piecewise linear in the
+    flows' residual), the flows' derivatives *flow_psi*, *flow_sucrose* (coupled_flow_derivatives)."""
+    tail, head = B.maximum(0), (-B).maximum(0)
+    advective = carried_fraction * F
+    a, b = edge_weights(diffusion_conductance, advective, upwind_edge > 0)
+    da, db = weight_derivatives(diffusion_conductance, advective, upwind_edge > 0)
+    c_tail = np.asarray(tail.T @ sucrose).reshape(-1)
+    c_head = np.asarray(head.T @ sucrose).reshape(-1)
+    through_flow = diags(carried_fraction * (da * c_tail - db * c_head))
+    advected = np.isfinite(boundary_concentration)
+    residual = np.asarray(B @ np.where(water_edge > 0, F, 0.)).reshape(-1)
+    outflow, _ = liquid_boundary_exchange(B, F, water_edge > 0, advected)
+    boundary = diags(np.where(advected, -(residual < 0).astype(float) * sucrose
+                              - (residual > 0).astype(float) * np.nan_to_num(boundary_concentration), 0.)) @ B @ \
+        diags((water_edge > 0).astype(float))
+    in_psi = B @ through_flow @ flow_psi + boundary @ flow_psi
+    in_sucrose = (B @ (diags(a) @ tail.T - diags(b) @ head.T) + diags(decay_rate + outflow)
+                  + B @ through_flow @ flow_sucrose + boundary @ flow_sucrose)
+    return in_psi, in_sucrose
 
 
 def edge_weights(De, F, upwind=False):
@@ -605,15 +655,21 @@ class MechaSolutes(MechaSections):
         """Per section, on the steady state's nodes (solute_solve 3), those no sucrose reaches, held at 0
         (unreached_nodes); a section where sucrose reaches nodes it cannot leave has no steady state: an error naming
         it and the nodes."""
+        source = np.asarray(sucrose_source, dtype=float) + np.asarray(boundary_source, dtype=float)
+        loss = np.asarray(decay_rate, dtype=float) + np.asarray(boundary_outflow, dtype=float)
+        return self._unreached_by_section(np.asarray(steady_node) > 0, tail_weight, head_weight, loss, source,
+                                          sucrose_sink, sucrose_sink_value, "solute_solve 3")
+
+    def _unreached_by_section(self, steady, tail_weight, head_weight, loss, source, sucrose_sink, sucrose_sink_value,
+                              solve):
+        """Per section, on the *steady* nodes, those no sucrose reaches (unreached_nodes) as 1; an error naming the
+        section and the nodes sucrose reaches but cannot leave (*solve*: the steady state's name, in the error)."""
         data_structure = self.data_structure
         view = data_structure.to_graph_view()
-        steady = np.asarray(steady_node) > 0
         out = np.zeros(steady.size)
         if not steady.any():
             return out
         B = view.incidence.tocsr()
-        source = np.asarray(sucrose_source, dtype=float) + np.asarray(boundary_source, dtype=float)
-        loss = np.asarray(decay_rate, dtype=float) + np.asarray(boundary_outflow, dtype=float)
         for segment, (nodes, edges, _) in self.section_geometries().items():
             nodes = nodes[steady[nodes]]
             if not nodes.size:
@@ -626,7 +682,7 @@ class MechaSolutes(MechaSections):
                                               np.asarray(sucrose_sink_value)[nodes])
             if trap.any():
                 ids = data_structure.entity_ids("node")[nodes[trap]]
-                raise RuntimeError(f"MechaSolutes, section {segment}: no steady state (solute_solve 3): the sucrose "
+                raise RuntimeError(f"{type(self).__name__}, section {segment}: no steady state ({solve}): the sucrose "
                                    f"reaches {int(trap.sum())} node(s) it cannot leave (e.g. {ids[:5].tolist()}), "
                                    "where it would accumulate without bound")
             out[nodes[unreached]] = 1.
@@ -847,13 +903,8 @@ class MechaSolutes(MechaSections):
             B = self.graph_view.incidence
             F = coupled_flow(B, coupled_psi, sucrose, conductance, reflection_coefficient, osmotic_baseline,
                              osmotic_slope, air_tail_conductance, air_head_conductance, air_offset)
-            a, b = edge_weights(diffusion_conductance, carried_fraction * F, upwind_edge > 0)
-            q = a * np.asarray(B.maximum(0).T @ sucrose).reshape(-1) - \
-                b * np.asarray((-B).maximum(0).T @ sucrose).reshape(-1)
-            advected = np.isfinite(boundary_concentration)
-            outflow, inflow = liquid_boundary_exchange(B, F, water_edge > 0, advected)
-            balance = (np.asarray(B @ q).reshape(-1) + (decay_rate + outflow) * sucrose - sucrose_source
-                       - inflow * np.nan_to_num(boundary_concentration))
+            balance = coupled_sucrose_balance(B, F, sucrose, diffusion_conductance, carried_fraction, upwind_edge,
+                                              water_edge, boundary_concentration, decay_rate, sucrose_source)
             _, scale = _row_scales(B, conductance, air_tail_conductance, air_head_conductance, soil_conductance,
                                    axial_boundary_conductance, diffusion_conductance, decay_rate)
             return np.where(solute_node > 0, balance / scale, SUCROSE_RESIDUAL_SCALE * sucrose)
@@ -870,35 +921,16 @@ class MechaSolutes(MechaSections):
             water, scale = _row_scales(B, conductance, air_tail_conductance, air_head_conductance, soil_conductance,
                                        axial_boundary_conductance, diffusion_conductance, decay_rate)
             scale = np.where(solute_node > 0, scale, 1. / SUCROSE_RESIDUAL_SCALE)
-            tail, head = B.maximum(0), (-B).maximum(0)
             F = coupled_flow(B, coupled_psi, sucrose, conductance, reflection_coefficient, osmotic_baseline,
                              osmotic_slope, air_tail_conductance, air_head_conductance, air_offset)
-            # the flows' derivatives (edges × nodes)
-            flow_psi = (diags(conductance) @ B.T + diags(air_tail_conductance) @ tail.T
-                        - diags(air_head_conductance) @ head.T)
-            flow_sucrose = -diags(conductance * reflection_coefficient) @ B.T @ diags(osmotic_slope)
-            # the solute's fluxes: direct, and through their weights' flows
-            advective = carried_fraction * F
-            a, b = edge_weights(diffusion_conductance, advective, upwind_edge > 0)
-            da, db = weight_derivatives(diffusion_conductance, advective, upwind_edge > 0)
-            c_tail = np.asarray(tail.T @ sucrose).reshape(-1)
-            c_head = np.asarray(head.T @ sucrose).reshape(-1)
-            through_flow = diags(carried_fraction * (da * c_tail - db * c_head))
-            # the liquid boundary's outflow O c and inflow b, piecewise linear in the flows' residual r
-            advected = np.isfinite(boundary_concentration)
-            counted = np.where(water_edge > 0, F, 0.)
-            residual = np.asarray(B @ counted).reshape(-1)
-            outflow, _ = liquid_boundary_exchange(B, F, water_edge > 0, advected)
-            boundary = diags(np.where(advected, -(residual < 0).astype(float) * sucrose
-                                      - (residual > 0).astype(float) * np.nan_to_num(boundary_concentration),
-                                      0.)) @ B @ \
-                diags((water_edge > 0).astype(float))
+            flow_psi, flow_sucrose = coupled_flow_derivatives(B, conductance, reflection_coefficient, osmotic_slope,
+                                                              air_tail_conductance, air_head_conductance)
+            in_psi, in_sucrose = coupled_sucrose_jacobian(B, F, sucrose, flow_psi, flow_sucrose, diffusion_conductance,
+                                                          carried_fraction, upwind_edge, water_edge,
+                                                          boundary_concentration, decay_rate)
             solute_rows = diags((solute_node > 0).astype(float))
-            other_rows = diags((solute_node <= 0).astype(float))
-            sucrose_psi = solute_rows @ (B @ through_flow @ flow_psi + boundary @ flow_psi)
-            sucrose_sucrose = solute_rows @ (B @ (diags(a) @ tail.T - diags(b) @ head.T)
-                                             + diags(decay_rate + outflow)
-                                             + B @ through_flow @ flow_sucrose + boundary @ flow_sucrose) + other_rows
+            sucrose_psi = solute_rows @ in_psi
+            sucrose_sucrose = solute_rows @ in_sucrose + diags((solute_node <= 0).astype(float))
             water_psi = B @ flow_psi + diags(soil_conductance + axial_boundary_conductance)
             return bmat([[diags(1. / water) @ water_psi, diags(1. / water) @ B @ flow_sucrose],
                          [diags(1. / scale) @ sucrose_psi, diags(1. / scale) @ sucrose_sucrose]], format="csr")

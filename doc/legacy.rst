@@ -93,7 +93,11 @@ The legacy's chain and the port's modules
        vectors); no file export
    * - the steady coupled water and solutes (``reactions`` branch)
      - ``coupled_solver.coupled_water_solute_solve`` (Picard, JFNK, continuation)
-     - MechaSolutes' ``solute_solve`` 2: one Newton system (``_steady_coupled``), its Jacobian analytic
+     - MechaSolutes' ``solute_solve`` 2: one Newton system (``_steady_coupled``), its Jacobian analytic, with the
+       roots' standard problem; with the plant problem (``misco_steady.py``'s needle): ``MechaWaterAndSolutes``,
+       MechaHydraulics and MechaSolutes composed, one Newton system in (ψ, c) (``_water_and_sucrose``),
+       ``simulate_needle(coupled=True)``; the coupled state the two components' fixed point to 4 × 10⁻¹¹
+       (``test_water_and_solutes.py``)
    * - the steady state's diagnostics (``reactions`` branch)
      - ``needle.py``'s ``_steady_metrics`` (dcd2da6): loading resistance, turnover, load fraction, mean Péclet,
        mean mesophyll concentration; ``max_assimilation``
@@ -408,9 +412,9 @@ Each legacy problem met on the way is in the registry below, with what the port 
      - ``test_solutes.py``, ``test_standard_solutes.py``, ``test_solute_boundary_exchange.py``
    * - the steady coupled water and solute (``coupled_water_solute_solve``: Picard, JFNK, continuation, relaxation;
        its time stepping)
-     - ``solute_solve`` 2 (Newton); the time stepping: ``solute_solve`` 1, the sucrose's osmotic potential fed to
-       the next water solve
-     - ``test_coupled_steady.py``
+     - ``solute_solve`` 2 (Newton; the plant problem's: ``MechaWaterAndSolutes``); the time stepping:
+       ``solute_solve`` 1, the sucrose's osmotic potential fed to the next water solve
+     - ``test_coupled_steady.py``, ``test_water_and_solutes.py``
    * - the views (``visu``: the anatomy, ψ, flows, pathways, the wet–dry transect, the contact distance)
      - ``openalea.mecha.plots``
      - ``test_plots_contact.py``

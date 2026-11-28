@@ -658,3 +658,16 @@ means); the weights' derivatives in the
 advective flow (``weight_derivatives``: :math:`-B'(-P)`, :math:`B'(P)` with ``bernoulli_derivative``; upwind, the
 indicators) and the boundary exchange's. Each balance is divided by its node's total conductance (``_row_scales``),
 so that the tolerance bounds the potentials (hPa) and the concentrations (µmol cm⁻³).
+
+**The plant problem's coupled steady state** (``MechaWaterAndSolutes``, ``_water_and_sucrose``; the reactions'
+``misco_steady.py``, its JFNK on a needle): the same two balances on the plant problem (its boundaries: the soil,
+the collar, the leaves' transpiration; :math:`K` the edges' conductance plus the xylem's axial one), in
+:math:`(\psi, c)` (``psi``, ``sucrose``), from the plant problem's :math:`\psi` of the step, the nodes no sucrose
+reaches on its flows held at 0 (``_coupled_reach``). MechaHydraulics and MechaSolutes composed: their declarations
+and steps, but the solutes' solves on given flows (``steps_removed``), their ``_tail_weight`` after the hydraulics'
+rates (``rescheduled``). The water's balances are in cm³ d⁻¹ (the plant problem's boundary sets inherited), the
+sucrose's in µmol d⁻¹: each field's block keeps its diagonal the largest of its columns; the cross terms
+:math:`K\sigma R T` exceed the diagonal of nodes of small conductances, so the system is solved with its pivots on
+the diagonal (``diagonal_pivoting``: SuperLU's symmetric mode, 1 s a Newton step on a needle against 25 with partial
+pivoting). Its outputs are the bases' names (the flows, the weights, the boundary exchange, the water potentials):
+the diagnostics and ``flow_decomposition`` read the coupled state.
