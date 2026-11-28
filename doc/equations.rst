@@ -608,6 +608,15 @@ term: :math:`S + I\,c_b - \big(\sum J + k_\text{syn} V c - k_\text{deg} V s + k_
 positive, the sucrose leaves the network there (a sink); negative, it enters (a source held at a concentration). At a
 steady state, the held nodes' fluxes and the liquid boundary's carry away the sources.
 
+**The section's diagnostics** (the reactions' ``_steady_metrics``; at a steady state, or the instant's at any step):
+each edge's sucrose flow ``sucrose_flux`` :math:`J = a\,c_\text{tail} - b\,c_\text{head}` and its Péclet number
+``peclet_number`` :math:`F/D_e` (:math:`F = a - b`, in both schemes); per section, the mean mesophyll sucrose
+:math:`\bar c_m` (by volume, ``mesophyll_sucrose``), the sinks' uptake :math:`q` (``sink_uptake``, their
+``held_solute_flux``), its share entering through plasmodesmata (``plasmodesmata_loading_fraction``), the sucrose
+:math:`M` on the free nodes (``stored_sucrose``), the turnover :math:`M/q` (``sucrose_turnover``), the loading resistance
+:math:`(\bar c_m - c_\text{sink})/q` (``loading_resistance``) and the flux-weighted Péclet number
+:math:`\sum |J|\,|Pe|\,\mathrm{sign}(J\,Pe) / \sum |J|` (``mean_peclet``: > 0, the sucrose moves with the water).
+
 **The water and the sucrose within a time step.** By default each step solves the water on the osmotic potentials
 of the sucrose at the step's start, then the sucrose on those flows (a lagged coupling). Coupled within the step (the
 reactions' ``coupled_implicit_step``) is a coupling between the components, not a solver of MECHA's: metafspm's

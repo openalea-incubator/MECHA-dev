@@ -455,6 +455,39 @@ class MechaSolutes(MechaSections):
     sucrose_osmotic_potential: float = state_variable(**_doc("hPa", "−R T c on the cells (van't Hoff; 0 elsewhere)"),
                                                       default=0., scale=SCALES.Compartment, location="node",
                                                       kind="non_inertial_intensive", weight="liquid_volume")
+    sucrose_flux: float = state_variable(**_doc("mol d-1", "the sucrose's flow along the edge, tail to head, at the "
+                                                           "step's end (diffusion and advection)"),
+                                         default=0., scale=SCALES.Connection, location="edge",
+                                         kind="non_inertial_intensive")
+    peclet_number: float = state_variable(**_doc("adim", "the edge's Péclet number: its advecting flow (the water's, "
+                                                         "× the carried fraction) over its diffusion conductance, "
+                                                         "signed tail to head (NaN: no diffusion)"),
+                                          default=np.nan, scale=SCALES.Connection, location="edge",
+                                          kind="non_inertial_intensive")
+    mesophyll_sucrose: float = state_variable(**_doc("mol cm-3", "the section's mean sucrose in its mesophyll cells "
+                                                                 "(by volume; NaN: no mesophyll)"),
+                                              default=np.nan, scale=SCALES.SubOrgan, kind="non_inertial_intensive")
+    sink_uptake: float = state_variable(**_doc("mol d-1", "the sucrose the section's sinks take (held_solute_flux "
+                                                          "summed over them)"),
+                                        default=0., scale=SCALES.SubOrgan, kind="non_inertial_extensive")
+    plasmodesmata_loading_fraction: float = state_variable(**_doc("adim", "the share of the sucrose entering the "
+                                                                          "sinks through plasmodesmata (NaN: none "
+                                                                          "enters)"),
+                                                           default=np.nan, scale=SCALES.SubOrgan,
+                                                           kind="non_inertial_intensive")
+    stored_sucrose: float = state_variable(**_doc("mol", "the sucrose the section holds on its free liquid nodes"),
+                                           default=0., scale=SCALES.SubOrgan, kind="non_inertial_extensive")
+    sucrose_turnover: float = state_variable(**_doc("d", "stored_sucrose / sink_uptake: the sucrose's mean residence "
+                                                         "time in the section (NaN: no uptake)"),
+                                             default=np.nan, scale=SCALES.SubOrgan, kind="non_inertial_intensive")
+    loading_resistance: float = state_variable(**_doc("d cm-3", "(mesophyll_sucrose − c_sink) / sink_uptake: the "
+                                                                "concentration drop from the mesophyll to the sinks "
+                                                                "per sucrose exported (NaN: no uptake)"),
+                                               default=np.nan, scale=SCALES.SubOrgan, kind="non_inertial_intensive")
+    mean_peclet: float = state_variable(**_doc("adim", "the section's Péclet number weighted by the sucrose's flows: "
+                                                       "Σ |J| |Pe| sign(J Pe) / Σ |J| (> 0: the sucrose moves with the "
+                                                       "water, < 0: against it)"),
+                                        default=np.nan, scale=SCALES.SubOrgan, kind="non_inertial_intensive")
     held_solute_flux: float = state_variable(**_doc("mol d-1", "the net sucrose flux leaving the liquid network "
                                                                "through a held node (fixed_sucrose, the sinks) at "
                                                                "the step's end: what its reservoir takes to hold it "
@@ -620,23 +653,34 @@ class MechaSolutes(MechaSections):
         return np.where(cells, -GAS_CONSTANT * T * np.asarray(sucrose, dtype=float), 0.)
 
     @totalstate(include_inactive=True)
-    def _held_solute_flux(self, sucrose, starch, sucrose_sink, tail_weight, head_weight, synthesis_rate,
-                          degradation_rate, decay_rate, boundary_outflow, boundary_source, sucrose_source,
-                          coupled_node, coupled_flow, diffusion_conductance, carried_fraction, upwind_edge, water_edge,
-                          boundary_concentration) -> np.ndarray:
+    def _sucrose_flux(self, sucrose, tail_weight, head_weight, coupled_node, coupled_flow, diffusion_conductance,
+                      carried_fraction, upwind_edge) -> tuple[np.ndarray, str, np.ndarray]:
+        """Each edge's sucrose flow at the step's end, q = a c_tail − b c_head (the weights of the coupled steady
+        state's flows on its sections), and its Péclet number F / D_e: the advecting flow is a − b, in both schemes
+        (Scharfetter–Gummel: B(−P) − B(P) = P)."""
+        view = self.data_structure.to_graph_view()
+        sucrose = np.asarray(sucrose, dtype=float)
+        coupled_edge = (np.asarray(coupled_node) > 0)[view.tail]
+        De = np.asarray(diffusion_conductance, dtype=float)
+        coupled_tail, coupled_head = edge_weights(De, np.asarray(carried_fraction) * np.asarray(coupled_flow, dtype=float),
+                                                  np.asarray(upwind_edge) > 0)
+        a = np.where(coupled_edge, coupled_tail, tail_weight)
+        b = np.where(coupled_edge, coupled_head, head_weight)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            peclet = np.where(De > 0, (a - b) / De, np.nan)
+        return a * sucrose[view.tail] - b * sucrose[view.head], "peclet_number", peclet
+
+    @totalstate(include_inactive=True)
+    def _held_solute_flux(self, sucrose, starch, sucrose_sink, sucrose_flux, synthesis_rate, degradation_rate,
+                          decay_rate, boundary_outflow, boundary_source, sucrose_source, coupled_node, coupled_flow,
+                          water_edge, boundary_concentration) -> np.ndarray:
         """On the held nodes, the balance their Dirichlet rows replace, with its sign changed: S + b − L(c, s) at the
-        step's end (the weights of the coupled steady state's flows on its sections, without starch there)."""
+        step's end (the coupled steady state's flows on its sections, without starch there)."""
         view = self.data_structure.to_graph_view()
         B = view.incidence
         sucrose, starch = np.asarray(sucrose, dtype=float), np.asarray(starch, dtype=float)
         coupled = np.asarray(coupled_node) > 0
-        coupled_edge = coupled[view.tail]
-        coupled_tail, coupled_head = edge_weights(np.asarray(diffusion_conductance, dtype=float),
-                                                  np.asarray(carried_fraction) * np.asarray(coupled_flow, dtype=float),
-                                                  np.asarray(upwind_edge) > 0)
-        a = np.where(coupled_edge, coupled_tail, tail_weight)
-        b = np.where(coupled_edge, coupled_head, head_weight)
-        q = a * sucrose[view.tail] - b * sucrose[view.head]
+        q = np.asarray(sucrose_flux, dtype=float)
         coupled_outflow, coupled_inflow = liquid_boundary_exchange(B, coupled_flow, np.asarray(water_edge) > 0,
                                                                    np.isfinite(boundary_concentration))
         outflow = np.where(coupled, coupled_outflow, boundary_outflow)
@@ -645,6 +689,49 @@ class MechaSolutes(MechaSections):
         balance = (np.asarray(B @ q).reshape(-1) + reactions + (np.asarray(decay_rate) + outflow) * sucrose
                    - sucrose_source - inflow)
         return np.where(np.asarray(sucrose_sink) > 0, -balance, 0.)
+
+    @totalstate(include_inactive=True)
+    def _mesophyll_sucrose(self, sucrose, node_volume, tissue, compartment_type, liquid_node, steady_node,
+                           coupled_node, solute_node, sucrose_sink, sucrose_sink_value, held_solute_flux,
+                           sucrose_flux, peclet_number, network_path) \
+            -> tuple[np.ndarray, str, np.ndarray, str, np.ndarray, str, np.ndarray, str, np.ndarray, str, np.ndarray,
+                     str, np.ndarray]:
+        """Each section's steady-state diagnostics (the reactions' _steady_metrics, dcd2da6; at any step, the
+        instant's): its mean mesophyll sucrose, its sinks' uptake and its plasmodesmata share, the sucrose it stores
+        on its free nodes, their turnover, the loading resistance (the drop from the mesophyll to the sinks' c_sink per
+        sucrose exported), the flux-weighted Péclet number."""
+        data_structure = self.data_structure
+        view = data_structure.to_graph_view()
+        c, V = np.asarray(sucrose, dtype=float), np.asarray(node_volume, dtype=float)
+        solved = ((np.asarray(liquid_node) > 0) | (np.asarray(steady_node) > 0) | (np.asarray(solute_node) > 0))
+        sink = (np.asarray(sucrose_sink) > 0) & solved
+        free = solved & ~sink
+        per_section = lambda values: data_structure.map_to(np.asarray(values, dtype=float), "node", "SubOrgan", "sum")
+        mesophyll = solved & (np.asarray(compartment_type) == 0) & (np.asarray(tissue, dtype=object) == "mesophyll")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mean = per_section(np.where(mesophyll, V * c, 0.)) / per_section(np.where(mesophyll, V, 0.))
+            c_sink = per_section(np.where(sink, sucrose_sink_value, 0.)) / per_section(sink)
+        uptake = per_section(np.where(sink, held_solute_flux, 0.))
+        stored = per_section(np.where(free, V * c, 0.))
+        J = np.asarray(sucrose_flux, dtype=float)
+        into = np.where(~sink[view.tail] & sink[view.head], J, 0.) - np.where(sink[view.tail] & ~sink[view.head], J, 0.)
+        through_plasmodesmata = np.where(np.asarray(network_path) == PLASMODESMATA, into, 0.)
+        owner = data_structure.owner("SubOrgan")[view.tail]
+        sections = data_structure.entity_ids("SubOrgan").size
+        edge_sum = lambda values: np.bincount(owner[owner >= 0], weights=np.asarray(values)[owner >= 0],
+                                              minlength=sections)
+        entering, by_plasmodesmata = edge_sum(into), edge_sum(through_plasmodesmata)
+        Pe = np.asarray(peclet_number, dtype=float)
+        counted = np.isfinite(Pe) & (J != 0)
+        weight = np.where(counted, np.abs(J), 0.)
+        signed = np.where(counted, np.abs(J) * np.abs(np.nan_to_num(Pe)) * np.sign(J * np.nan_to_num(Pe)), 0.)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            exported = uptake > 0
+            return (mean, "sink_uptake", uptake,
+                    "plasmodesmata_loading_fraction", np.where(entering > 0, by_plasmodesmata / entering, np.nan),
+                    "stored_sucrose", stored, "sucrose_turnover", np.where(exported, stored / uptake, np.nan),
+                    "loading_resistance", np.where(exported, (mean - c_sink) / uptake, np.nan),
+                    "mean_peclet", np.where(edge_sum(weight) > 0, edge_sum(signed) / edge_sum(weight), np.nan))
 
     @graph_system(node_unknowns=["sucrose", "starch"], solver="newton", transient=True, max_iterations=3, absolute_tolerance=1e-14,
                   schedule_as="state", where={"liquid_node": ">0"})

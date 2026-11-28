@@ -94,6 +94,13 @@ The legacy's chain and the port's modules
    * - the steady coupled water and solutes (``reactions`` branch)
      - ``coupled_solver.coupled_water_solute_solve`` (Picard, JFNK, continuation)
      - MechaSolutes' ``solute_solve`` 2: one Newton system (``_steady_coupled``), its Jacobian analytic
+   * - the steady state's diagnostics (``reactions`` branch)
+     - ``needle.py``'s ``_steady_metrics`` (dcd2da6): loading resistance, turnover, load fraction, mean Péclet,
+       mean mesophyll concentration; ``max_assimilation``
+     - MechaSolutes' per-section ``mesophyll_sucrose``, ``sink_uptake``, ``plasmodesmata_loading_fraction``,
+       ``stored_sucrose``, ``sucrose_turnover``, ``loading_resistance``, ``mean_peclet``, and per edge
+       ``sucrose_flux``, ``peclet_number``: the needle's against the branch's formulas to 10⁻⁹ (``test_solutes.py``).
+       ``max_assimilation`` (A (c_max − c_sink) / (c̄ − c_sink), linear without the osmotic coupling) left to the user
    * - the water and solutes coupled within a time step (``reactions`` branch)
      - ``coupled_solver.coupled_implicit_step`` (Picard or JFNK on each step, dd01f17)
      - metafspm's ``FixedPoint`` over MechaOsmoticPresets, MechaHydraulics and MechaSolutes

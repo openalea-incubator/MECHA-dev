@@ -180,3 +180,62 @@ def test_no_steady_state(needle_case):
     legacy, port = _steady(needle_case, 1e-20, 1e-20)
     assert isinstance(legacy, RuntimeError) and isinstance(port, RuntimeError)
     assert "4741 node(s)" in str(legacy) and "4741 node(s)" in str(port)
+
+
+def test_steady_state_diagnostics(needle_case):
+    """The steady state's diagnostics against the reactions' needle.py _steady_metrics (dcd2da6), computed from its
+    transport on the same steady state: the mean mesophyll sucrose, the sinks' uptake (its transport into them), the
+    stored sucrose (its free nodes'), the turnover, the loading resistance, the plasmodesmata's share of the uptake,
+    the flux-weighted Péclet number (its (1 − σ) F / D_e): to 1e-9."""
+    from openalea.mecha.legacy_reactions.utils.solute_transport import SoluteGeometry, SoluteTransport
+    c = needle_case
+    reference = c["reference"]
+    mecha = reference["reference"]["mecha"]
+    transport = SoluteTransport(mecha, {"apo_wall": D_APO, "plasmodesmata": D_PD, "membrane": D_MEM}, None,
+                                mode="full", geometry=SoluteGeometry(mecha))
+    rhs = np.zeros(transport._matrix_size)
+    meso = reference["kinds"]["meso"]
+    rhs[meso] = -1e-12
+    bc = reference["bc"]
+    legacy = transport.solve(0, 0, 1, rhs, boundary_conditions=bc, scheme="sg")
+    T = transport.spatial_operator(h=0, i_maturity=0, i_scenario=1, operators="T", scheme="sg").tocsr()
+    volume = reference["volumes"]
+    sinks = np.array(sorted(set(reference["kinds"].get("strasburger") or reference["kinds"]["phloem"])
+                            | set(reference["kinds"]["xylem"])))
+    q = float((T @ legacy)[sinks].sum())
+    c_meso = float((volume[meso] * legacy[meso]).sum() / volume[meso].sum())
+    interior = np.ones(legacy.size, dtype=bool)
+    interior[list(bc)] = False
+    mass = float((volume * legacy)[interior].sum())
+    graph = reference["network"].graph
+    ij = np.array([(mecha.indice[u], mecha.indice[v]) for u, v in graph.edges()])
+    paths = np.array([a.get("path") for _, _, a in graph.edges(data=True)])
+    i, j = ij[:, 0], ij[:, 1]
+    J = np.asarray(T[j, i]).ravel() * legacy[i] - np.asarray(T[i, j]).ravel() * legacy[j]
+    A = transport.build_advection_matrix(0, 1).tocsr()
+    D = transport.build_diffusion_matrix(0, 0).tocsr()
+    d_e = np.asarray(D[i, j]).ravel()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pe = np.where(d_e > 0, (np.asarray(A[j, i]).ravel() - np.asarray(A[i, j]).ravel()) / d_e, np.nan)
+    sink = np.zeros(legacy.size, dtype=bool)
+    sink[sinks] = True
+    uptake = np.where(~sink[i] & sink[j], J, 0.) - np.where(sink[i] & ~sink[j], J, 0.)
+    load_fraction = uptake[paths == "plasmodesmata"].sum() / uptake.sum()
+    ok = np.isfinite(pe) & (J != 0)
+    mean_pe = (np.abs(J[ok]) * np.abs(pe[ok]) * np.sign(J[ok] * pe[ok])).sum() / np.abs(J[ok]).sum()
+    expected = {"mesophyll_sucrose": c_meso, "sink_uptake": q, "stored_sucrose": mass, "sucrose_turnover": mass / q,
+                "loading_resistance": c_meso / q, "plasmodesmata_loading_fraction": load_fraction,
+                "mean_peclet": mean_pe}
+    by_legacy = dict(zip(c["index"].tolist(), c["nodes"].tolist()))
+    source = np.zeros(c["data_structure"].n_nodes())
+    source[[by_legacy[k] for k in meso]] = 1e-12
+    solutes = c["solutes"]
+    solutes.solute_solve = 3.
+    try:
+        _run(c, reference, source=source)
+    finally:
+        solutes.solute_solve = 1.
+    section = int(np.flatnonzero(c["data_structure"].entity_ids("SubOrgan") == c["data_structure"].entity_ids("SubOrgan")[0])[0])
+    for name, value in expected.items():
+        port = float(np.asarray(c["data_structure"].get(name))[section])
+        assert port == pytest.approx(value, rel=1e-9), name
