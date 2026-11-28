@@ -20,7 +20,7 @@ Prerequisites: [miniforge](https://conda-forge.org/download/) and [git](https://
 MECHA is not published on `openalea3` yet: it is installed from its clone. Its environment brings
 [GRANAP](https://github.com/openalea-incubator/GRANAP-dev) (`openalea.granap`),
 [metafspm](https://github.com/openalea/metafspm) (`openalea.metafspm`) and, through it,
-[encoding3d](https://github.com/openalea/encoding3d), all from `openalea3`, and installs MECHA from the clone in
+[ecobox](https://github.com/openalea/ecobox), all from `openalea3`, and installs MECHA from the clone in
 editable mode (`pip install -e`).
 
 ```bash
@@ -47,7 +47,7 @@ result = simulate()
 print(result.summary)                         # kr, the uptake, the pathways' shares in the cortex
 result.draw("potential")                      # the section coloured by water potential
 result = simulate({"kaqp": 8e-4}, barrier=3)  # more aquaporins, a suberized endodermis
-simulate(outputs="outputs")                   # the run saved: run.json, scenario.json, summaries, frames.fspm.zip
+simulate(outputs="outputs")                   # the run saved: run.json, scenario.json, summaries, frames.ecobox
 ```
 
 `simulate(..., compute=Compute(...))` (`from openalea.metafspm import Compute`) sets how the run uses the machine:

@@ -362,7 +362,7 @@ every protoplast is not written: each section is an instance of its full templat
 holding its kept nodes' ``psi``, and each archetype's recovery :math:`x = M [x_K; 1]` (the identity on the kept nodes,
 :math:`A_{II}^{-1}(-A_{IK} x_K - c_I)` on the interior, a lumped member its node's value) is written once, as its
 sparse system :math:`(S, R)`, :math:`M = S^{-1} R` (dense when small); a section between two length classes is the
-weighted sum of its two archetypes' operators, as its terms are. The reader (encoding3d's ``evaluate``, ParaView's
+weighted sum of its two archetypes' operators, as its terms are. The reader (EcoBox's ``evaluate``, ParaView's
 Select at scale) rebuilds ``psi`` for the sections chosen, equal to the recovered interior of ``display="full"``.
 
 **The shoot's lumped kept nodes** (``plant_reduction(leaf_ports=, vapour_path=)``, scenario keys ``leaf_ports``,

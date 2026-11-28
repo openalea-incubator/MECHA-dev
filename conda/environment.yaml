@@ -19,7 +19,7 @@ dependencies:
   - lxml
   - pydantic >=2.7
   - ipykernel             # notebooks
-  # the platform; brings numpy, pandas, numba, pyyaml, openalea.mtg and openalea.encoding3d
+  # the platform; brings numpy, pandas, numba, pyyaml, openalea.mtg and openalea.ecobox
   - openalea.metafspm >=0.0.1,<0.1   # pinned: the channel's stale 0.1.x predate the release numbering
   - openalea.granap >=0.0.1.dev,<0.1 # the cross-sections; from .dev: conda ranks 0.0.1.dev below 0.0.1
   - pytest
