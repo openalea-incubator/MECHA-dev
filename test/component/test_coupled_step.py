@@ -5,7 +5,9 @@ and the solutes, each run again from its state at the step's start (the solutes 
 no longer changes. On GRANAP's needle of two elements, its transpiration and assimilation per green area: the
 iteration converges at a tolerance above the water's round-off (relative 1e-8; absolute 1e-15 for the variables
 whose value is round-off, a phloem junction's flows), the water re-solved on the converged sucrose does not move,
-and the result differs from the lagged step's (the water on the step's start sucrose).
+and the result differs from the lagged step's (the water on the step's start sucrose). Its flows split by their
+drivers (postprocess.flow_decomposition, the reactions' dcd2da6): the transpiration's, the sucrose's osmotic
+potentials', the rest.
 """
 import warnings
 
@@ -19,6 +21,7 @@ from openalea.granap.metafspm.architectures import Needle
 from openalea.granap.metafspm.component import GranapAnatomy, junction_rules
 from openalea.mecha.component import MechaHydraulics
 from openalea.mecha.osmotic import MechaOsmoticPresets
+from openalea.mecha.postprocess import flow_decomposition
 from openalea.mecha.solutes import MechaSolutes
 from openalea.mecha.stand_ins import Photosynthesis, Transpiration
 
@@ -77,3 +80,20 @@ def test_no_boundary_exchange_where_the_flows_balance(steps):
     assert interior.sum() > 0
     assert (np.asarray(data_structure.get("boundary_outflow"))[interior] == 0).all()
     assert (np.asarray(data_structure.get("boundary_source"))[interior] == 0).all()
+
+
+def test_the_flows_split_by_their_drivers(steps):
+    """The parts add up to the flows (the water problem is affine); all the transpiration leaves through the stomata
+    in the transpiration's part, none in the others (no transpiration there); the step's variables are kept."""
+    (_, _), (scene, data_structure) = steps
+    model = scene.populations[0].instance
+    flow = np.asarray(data_structure.get("flow")).copy()
+    parts = flow_decomposition(model.osmotic, model.hydraulics, model.solutes)
+    assert parts["closure"] < 1e-8
+    stomatal = np.asarray(data_structure.get("network_path")) == 6
+    transpired = np.asarray(data_structure.get("leaf_transpiration")).sum()
+    assert parts["transpiration"][stomatal].sum() == pytest.approx(transpired, rel=1e-8)
+    for name in ("base", "osmotic"):
+        assert abs(parts[name][stomatal].sum()) <= 1e-8 * transpired
+    assert np.isfinite(parts["mean_peclet_transpiration"]).all() and np.isfinite(parts["mean_peclet_osmotic"]).all()
+    assert np.array_equal(np.asarray(data_structure.get("flow")), flow)

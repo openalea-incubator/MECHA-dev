@@ -617,6 +617,12 @@ each edge's sucrose flow ``sucrose_flux`` :math:`J = a\,c_\text{tail} - b\,c_\te
 :math:`(\bar c_m - c_\text{sink})/q` (``loading_resistance``) and the flux-weighted Péclet number
 :math:`\sum |J|\,|Pe|\,\mathrm{sign}(J\,Pe) / \sum |J|` (``mean_peclet``: > 0, the sucrose moves with the water).
 
+**The flows by their drivers** (``postprocess.flow_decomposition``; the reactions' ``post_sim.flow_decomposition``):
+the water problem is affine in the transpiration and the osmotic potentials, so a step's flows are the sum of the
+base's (no transpiration, the presets' potentials: the untracked solutes, the boundaries, the Kelvin walls' offset),
+the transpiration's and the sucrose's (:math:`-R T c`) parts, each from the water solved without the others; their
+Péclet numbers split alike. The closure, :math:`\max|F - \sum| / \max|F|`, measures the round-off.
+
 **The water and the sucrose within a time step.** By default each step solves the water on the osmotic potentials
 of the sucrose at the step's start, then the sucrose on those flows (a lagged coupling). Coupled within the step (the
 reactions' ``coupled_implicit_step``) is a coupling between the components, not a solver of MECHA's: metafspm's

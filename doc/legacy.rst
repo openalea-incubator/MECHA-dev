@@ -101,6 +101,12 @@ The legacy's chain and the port's modules
        ``stored_sucrose``, ``sucrose_turnover``, ``loading_resistance``, ``mean_peclet``, and per edge
        ``sucrose_flux``, ``peclet_number``: the needle's against the branch's formulas to 10⁻⁹ (``test_solutes.py``).
        ``max_assimilation`` (A (c_max − c_sink) / (c̄ − c_sink), linear without the osmotic coupling) left to the user
+   * - the flows by their drivers (``reactions`` branch)
+     - ``post_sim.flow_decomposition`` (dcd2da6): the steady flows into transpiration-driven, sucrose-osmotic and
+       background parts, by re-solving the water
+     - ``postprocess.flow_decomposition(presets, hydraulics, solutes)``: the same three parts, their Péclet numbers
+       and flux-weighted means per section, the closure; the step's variables put back exactly
+       (``test_coupled_step.py``)
    * - the water and solutes coupled within a time step (``reactions`` branch)
      - ``coupled_solver.coupled_implicit_step`` (Picard or JFNK on each step, dd01f17)
      - metafspm's ``FixedPoint`` over MechaOsmoticPresets, MechaHydraulics and MechaSolutes

@@ -172,3 +172,61 @@ def axial_layers(mecha, segment) -> "pd.DataFrame":
         rows = rank_to_row[geo.cell_rank[cells]].astype(np.int64)
         return np.bincount(rows, weights=entering[cells], minlength=n)
     return pd.DataFrame({"layer": np.arange(n), "xylem": by_row(xylem), "phloem": by_row(phloem)})
+
+
+def flow_decomposition(presets, hydraulics, solutes) -> dict:
+    """
+    The water's flows of a solved step split by what drives them (the reactions' post_sim.flow_decomposition,
+    dcd2da6), from its components (MechaOsmoticPresets, MechaHydraulics, MechaSolutes on one DataStructure, run).
+    The water problem is affine in the transpiration and the osmotic potentials, so its flows are the sum of
+        base           no transpiration, the presets' osmotic potentials only (the untracked solutes', the
+                       boundary's terms: the collar, the soil, the Kelvin walls' offset),
+        transpiration  the transpiration's (with the presets' potentials), minus base,
+        osmotic        the sucrose's −R T c (without transpiration), minus base.
+    Returns {part: flows (per edge, cm³ d⁻¹)}, {f"peclet_{part}": the edges' Péclet numbers, the part's flow × the
+    carried fraction over the diffusion conductance (NaN: none)}, {f"mean_peclet_{part}": per section, weighted by
+    the sucrose's flows (as MechaSolutes' mean_peclet)} and "closure", max |F − Σ parts| / max |F|. The presets' and
+    the hydraulics' variables are put back as they were solved.
+    """
+    data_structure = hydraulics.data_structure
+    view = data_structure.to_graph_view()
+    transpiration = np.asarray(data_structure.get("leaf_transpiration"), dtype=float).copy()
+    sucrose_potential = np.asarray(data_structure.get("sucrose_osmotic_potential"), dtype=float).copy()
+    total = np.asarray(data_structure.get("flow"), dtype=float).copy()
+    solved = {name: np.array(data_structure.get(name), copy=True) for component in (presets, hydraulics)
+              for name, spec in component.variable_specs.items()
+              if spec.role == "state_variable" and data_structure.has(name)}
+
+    def flows(with_transpiration, with_sucrose):
+        data_structure.set("leaf_transpiration", transpiration if with_transpiration else np.zeros_like(transpiration))
+        data_structure.set("sucrose_osmotic_potential",
+                           sucrose_potential if with_sucrose else np.zeros_like(sucrose_potential))
+        presets()
+        hydraulics()
+        return np.asarray(data_structure.get("flow"), dtype=float).copy()
+
+    try:
+        base = flows(False, False)
+        parts = {"base": base, "transpiration": flows(True, False) - base, "osmotic": flows(False, True) - base}
+    finally:                                     # the step as it was solved, exactly
+        data_structure.set("leaf_transpiration", transpiration)
+        data_structure.set("sucrose_osmotic_potential", sucrose_potential)
+        for name, values in solved.items():
+            data_structure.set(name, values)
+    J = np.asarray(data_structure.get("sucrose_flux"), dtype=float)
+    De = np.asarray(data_structure.get("diffusion_conductance"), dtype=float)
+    carried = np.asarray(data_structure.get("carried_fraction"), dtype=float)
+    owner = data_structure.owner("SubOrgan")[view.tail]
+    sections = data_structure.entity_ids("SubOrgan").size
+    out = dict(parts)
+    for name, flow in parts.items():
+        with np.errstate(divide="ignore", invalid="ignore"):
+            peclet = np.where(De > 0, flow * carried / De, np.nan)
+        counted = np.isfinite(peclet) & (J != 0) & (owner >= 0)
+        weight = np.bincount(owner[counted], weights=np.abs(J[counted]), minlength=sections)
+        signed = np.bincount(owner[counted], weights=np.abs(J[counted]) * np.abs(peclet[counted])
+                             * np.sign(J[counted] * peclet[counted]), minlength=sections)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out[f"peclet_{name}"], out[f"mean_peclet_{name}"] = peclet, np.where(weight > 0, signed / weight, np.nan)
+    out["closure"] = float(np.max(np.abs(total - sum(parts.values()))) / (np.max(np.abs(total)) or 1.))
+    return out
