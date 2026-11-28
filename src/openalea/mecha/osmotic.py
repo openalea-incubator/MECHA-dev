@@ -307,6 +307,8 @@ def section_presets(geo, P, barrier, membranes, per_membrane=False):
     rows_present = rank_to_row[~np.isnan(rank_to_row)]
     legacy = P["presets_rules"] == 2
     cortex_rows = {int(rank_to_row[r]) for r in range(40, 50) if not np.isnan(rank_to_row[r])}
+    innermost_depth = row_outer_cortex - min(cortex_rows) + 1 if cortex_rows else 1
+    innermost_cortex_key = f"c{innermost_depth}" if 1 <= innermost_depth <= 8 and len(cortex_rows) > 1 else "c8"
     for k in order:
         i, j = (int(v) for v in membranes[k])
         r_val = float(r_rel[i]) if not np.isnan(r_rel[i]) else 0.0
@@ -373,7 +375,8 @@ def section_presets(geo, P, barrier, membranes, per_membrane=False):
             else:
                 cell_os, sig, wall_os = os_xyl, 0.0, os_xyl
         elif cgroup in TRANSFUSION_CGROUPS and not legacy:
-            sig = s_vals["cortex"]               # a needle's transfusion tissue: the mesophyll's σ (the legacy's 0)
+            # a needle's transfusion tissue: the π and σ of the mesophyll next to the endodermis (the legacy's 0)
+            cell_os, sig = vals.get(innermost_cortex_key, vals.get("c1", 1)), s_vals["cortex"]
         psi_os[i], psi_os[j], sigma[k], wall_side[k] = wall_os, cell_os, sig, wall_os
     return (psi_os, sigma, wall_side) if per_membrane else (psi_os, sigma)
 
@@ -404,9 +407,9 @@ class MechaOsmoticPresets(MechaSections):
                                      "2 every section (the reactions' needle, its comparison)", 1.)
     presets_rules: float = _p("", "1: the original MECHA's presets (its cortex layers c1-c8 from the outer cortex "
                                   "inward; the endodermis cells' own osmotic_endo_cell; a needle's transfusion "
-                                  "tissue, cgroups 17 and 18, the mesophyll's σ), 2: the legacy's (all cortex cells "
-                                  "in c1, problem p; the endodermis cells at osmotic_endo, problem q; the transfusion "
-                                  "tissue's σ 0), for the comparison", 1.)
+                                  "tissue, cgroups 17 and 18, the π and σ of the mesophyll next to the endodermis), 2: "
+                                  "the legacy's (all cortex cells in c1, problem p; the endodermis cells at "
+                                  "osmotic_endo, problem q; the transfusion tissue's π and σ 0), for the comparison", 1.)
     os_hetero: float = _p("", "the cells' osmotic potentials: 0 os_cortex everywhere, 1 and 2 the legacy's profiles, "
                               "3 cortex os_cortex and stele -5000 hPa, 4 per tissue (osmotic_epi...)", 0.)
     os_cortex: float = _p("hPa", "the cortex cells' osmotic potential", -4.8E3)

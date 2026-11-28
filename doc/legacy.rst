@@ -1192,8 +1192,8 @@ What ``develop`` (945b2be) adds to the refactored legacy, and the behaviours fou
      - a needle's transfusion parenchyma and tracheids (cgroups 17, 18): MECHA's presets have no rule for them, so
        their membranes' σ is 0 and sucrose leaks into walls with no steady exit; the ``reactions`` branch's
        ``misco_steady.py`` remaps them to the mesophyll (cgroup 4) for every rule
-     - corrected: their membranes take the mesophyll's σ (``presets_rules`` 1; 2 the legacy's 0), their cgroup kept
-       otherwise (``test_osmotic_component.py``)
+     - corrected: their cells take the π of the mesophyll next to the endodermis and their membranes its σ
+       (``presets_rules`` 1; 2 the legacy's 0 for both), their cgroup kept otherwise (``test_osmotic_component.py``)
    * - d27
      - the liquid boundary's exchange (``develop``'s ``conserve_boundary``) is each node's flows' sum: on the nodes
        whose flows balance, its round-off (about 10⁻¹² cm³ d⁻¹ on a needle), carried as solute

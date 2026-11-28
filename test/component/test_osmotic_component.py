@@ -95,10 +95,10 @@ def test_osmotic_uptake_against_the_cells(presets, plain):
 
 
 @pytest.mark.parametrize("rules", [1., 2.])
-def test_a_needles_transfusion_tissue_takes_the_mesophylls_reflection(rules):
-    """The presets on a needle (presets_sections 2): its transfusion tissue's membranes (cgroups 17, 18) the
-    mesophyll's σ with the original's rules (1), 0 with the legacy's (2: its rules know no transfusion tissue; the
-    reactions branch remaps it to the mesophyll in misco_steady.py)."""
+def test_a_needles_transfusion_tissue_takes_the_mesophylls_presets(rules):
+    """The presets on a needle (presets_sections 2): its transfusion tissue (cgroups 17, 18) the mesophyll's π and its
+    membranes the mesophyll's σ with the original's rules (1), 0 with the legacy's (2: its rules know no transfusion
+    tissue; the reactions branch remaps it to the mesophyll in misco_steady.py)."""
     g, data_structure, anatomy = anatomy_data_structure(needle(), needle_anatomy_component())
     data_structure.register("barrier", np.ones(data_structure.n_nodes()), location="node")
     presets = MechaOsmoticPresets(data_structure=data_structure)
@@ -115,3 +115,8 @@ def test_a_needles_transfusion_tissue_takes_the_mesophylls_reflection(rules):
     mesophyll = membrane & (tissue[cell] == "mesophyll")
     assert transfusion.sum() > 0 and np.unique(sigma[mesophyll]).tolist() == [0.7]
     assert np.unique(sigma[transfusion]).tolist() == ([0.7] if rules == 1. else [0.])
+    osmotic_potential = np.asarray(data_structure.get("osmotic_potential"))
+    transfusion_cells = np.unique(cell[transfusion])
+    mesophyll_cells = np.unique(cell[mesophyll])
+    assert np.unique(osmotic_potential[mesophyll_cells]).tolist() == [presets.os_cortex]
+    assert np.unique(osmotic_potential[transfusion_cells]).tolist() == ([presets.os_cortex] if rules == 1. else [0.])
