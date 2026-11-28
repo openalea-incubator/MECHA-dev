@@ -182,7 +182,8 @@ def flow_decomposition(presets, hydraulics, solutes) -> dict:
         base           no transpiration, the presets' osmotic potentials only (the untracked solutes', the
                        boundary's terms: the collar, the soil, the Kelvin walls' offset),
         transpiration  the transpiration's (with the presets' potentials), minus base,
-        osmotic        the sucrose's −R T c (without transpiration), minus base.
+        osmotic        the sucrose's −R T c the water was solved with (the step's start sucrose in a lagged step,
+                       its end's at a fixed point; without transpiration), minus base.
     Returns {part: flows (per edge, cm³ d⁻¹)}, {f"peclet_{part}": the edges' Péclet numbers, the part's flow × the
     carried fraction over the diffusion conductance (NaN: none)}, {f"mean_peclet_{part}": per section, weighted by
     the sucrose's flows (as MechaSolutes' mean_peclet)} and "closure", max |F − Σ parts| / max |F|. The presets' and
@@ -192,22 +193,25 @@ def flow_decomposition(presets, hydraulics, solutes) -> dict:
     view = data_structure.to_graph_view()
     transpiration = np.asarray(data_structure.get("leaf_transpiration"), dtype=float).copy()
     sucrose_potential = np.asarray(data_structure.get("sucrose_osmotic_potential"), dtype=float).copy()
+    solved_with = np.asarray(data_structure.get("osmotic_potential"), dtype=float).copy()   # the water's
     total = np.asarray(data_structure.get("flow"), dtype=float).copy()
     solved = {name: np.array(data_structure.get(name), copy=True) for component in (presets, hydraulics)
               for name, spec in component.variable_specs.items()
               if spec.role == "state_variable" and data_structure.has(name)}
 
-    def flows(with_transpiration, with_sucrose):
+    def flows(with_transpiration, osmotic_potential):
         data_structure.set("leaf_transpiration", transpiration if with_transpiration else np.zeros_like(transpiration))
-        data_structure.set("sucrose_osmotic_potential",
-                           sucrose_potential if with_sucrose else np.zeros_like(sucrose_potential))
-        presets()
+        data_structure.set("osmotic_potential", osmotic_potential)
         hydraulics()
         return np.asarray(data_structure.get("flow"), dtype=float).copy()
 
     try:
-        base = flows(False, False)
-        parts = {"base": base, "transpiration": flows(True, False) - base, "osmotic": flows(False, True) - base}
+        data_structure.set("sucrose_osmotic_potential", np.zeros_like(sucrose_potential))
+        presets()                                                   # the presets' potentials, without the sucrose's
+        baseline = np.asarray(data_structure.get("osmotic_potential"), dtype=float).copy()
+        base = flows(False, baseline)
+        parts = {"base": base, "transpiration": flows(True, baseline) - base,
+                 "osmotic": flows(False, solved_with) - base}
     finally:                                     # the step as it was solved, exactly
         data_structure.set("leaf_transpiration", transpiration)
         data_structure.set("sucrose_osmotic_potential", sucrose_potential)

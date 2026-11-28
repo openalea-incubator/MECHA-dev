@@ -22,6 +22,10 @@ MECHA for users: the water flow across one root cross section in a few lines, it
     seedling.conductance, seedling.sections       its conductance (Krs) and its sections' uptake fractions (SUF)
     fit_root_system(observations)                 MECHA's membrane conductivities (kaqp, kmb) fitted to measured Krs,
                                                   with and without the aquaporins inhibited
+    needle = simulate_needle(transpiration=1.7, assimilation=3.6)
+                                                  a pine needle in the light: its water and its sucrose at steady
+                                                  state, from a transpiration (mmol m-2 s-1) and an assimilation
+                                                  (µmol m-2 s-1) per green area; needle.summary, needle.drivers()
 
 The section is solved in MECHA's standard problem: the soil at soil_psi around it, its xylem vessels at xylem_psi.
 Quantities are in MECHA's units: cm, hPa, days (kr in cm hPa-1 d-1); positions in µm.
@@ -36,14 +40,16 @@ from openalea.metafspm.scene.population import Planting, planting
 from openalea.metafspm.scene.recorder import SceneRecorder
 from openalea.metafspm.scene.scenarios import parameter_table
 from openalea.metafspm.scene.scene import Scene
-from openalea.granap.metafspm.architectures import RootAxis
+from openalea.granap.metafspm.architectures import Needle, RootAxis
 from openalea.granap.metafspm.component import GranapAnatomy, junction_rules
 from openalea.mecha import plots
 from openalea.mecha.component import MechaHydraulics, scenario_reduction
 from openalea.mecha.geometry import XYLEM_CGROUPS
 from openalea.mecha.osmotic import MechaOsmoticPresets
+from openalea.mecha.postprocess import flow_decomposition
 from openalea.mecha.root_system import RootSystemConductance
-from openalea.mecha.stand_ins import Development, UniformSoil, development_parameters
+from openalea.mecha.solutes import MechaSolutes
+from openalea.mecha.stand_ins import Development, Photosynthesis, Transpiration, UniformSoil, development_parameters
 
 # MECHA's main parameters, by the pathway they act on
 MAIN_PARAMETERS = ("kw", "kmb", "kaqp", "kpl", "kw_casparian", "kw_suberin_in", "kw_suberin_out", "thickness",
@@ -255,6 +261,94 @@ def simulate_root(barriers=(3, 3, 3, 1, 1, 0), segment_length: float = 5e-3, rad
         "kr_effective": np.asarray(data_structure.get("kr_effective"))[from_collar]})
     table.attrs["scene"] = scene
     return table
+
+
+# ── A needle in the light: its water and its sucrose ──
+
+# The reactions branch's needle (simulations/needle.py): its wall and membrane conductivities, the presets on every
+# section with σ 0.85 (its needle's since b038c20), the twig's xylem at -200 hPa at the needle's base; sinks: the
+# phloem-loading cells and the xylem
+NEEDLE = {"leaf_anatomy": {"preset": "for_needle", "seed": 42}, "kw": 2.5634e-3, "kw_meso_hypo": 1e-16,
+          "kmb": 3.6314e-4, "presets_sections": 2., "s_factor": 0.85, "collar_condition": 1., "standard_solve": 0.}
+
+
+class _NeedleInTheLight(CompositeModel):
+    """One needle: GRANAP's anatomy on each element, its transpiration and its sucrose production from its green
+    area (Transpiration, Photosynthesis), MECHA's osmotic presets, hydraulics and solutes (developer tutorial 3's)."""
+    initiators = (Needle, GranapAnatomy)
+    from_scale, nodes, wiring = "SubOrgan", "Compartment", junction_rules
+
+    parts = {"anatomy": GranapAnatomy, "transpiration": Transpiration, "presets": MechaOsmoticPresets,
+             "hydraulics": MechaHydraulics, "photosynthesis": Photosynthesis, "solutes": MechaSolutes}
+
+
+@dataclass
+class NeedleResult:
+    """A needle at steady state: its *summary* (a pandas Series), its *scene* (metafspm's)."""
+    scene: object
+    summary: pd.Series
+
+    @property
+    def data_structure(self):
+        return self.scene.populations[0].data_structure
+
+    @property
+    def model(self):
+        return self.scene.populations[0].instance
+
+    def drivers(self) -> pd.DataFrame:
+        """The water's flows split by what drives them (postprocess.flow_decomposition): per part (the
+        transpiration's, the sucrose's osmotic pull, the rest), its share of the water crossing the needle's
+        membranes and the flux-weighted Péclet number it gives the sucrose (> 0: the sucrose moves with that water)."""
+        model = self.model
+        parts = flow_decomposition(model.presets, model.hydraulics, model.solutes)
+        membranes = np.asarray(self.data_structure.get("network_path")) == 0
+        total = sum(np.abs(parts[name][membranes]).sum() for name in ("base", "transpiration", "osmotic")) or 1.
+        names = {"transpiration": "transpiration", "osmotic": "sucrose's osmotic pull", "base": "the rest"}
+        return pd.DataFrame({label: {"membrane water share": np.abs(parts[name][membranes]).sum() / total,
+                                     "mean Péclet number": float(np.nanmean(parts[f"mean_peclet_{name}"]))}
+                             for name, label in names.items()}).T
+
+
+def simulate_needle(transpiration: float = 1.7, assimilation: float = 3.6, elements: int = 1,
+                    element_length: float = 2e-3, parameters: dict = None, anatomy: dict = None,
+                    collar_psi: float = -200., compute=None) -> NeedleResult:
+    """
+    A pine needle in the light (the reactions branch's misco_steady.py, the port's way): *elements* sections of
+    *element_length* m (GRANAP's needle, seed 42; *anatomy* its parameters), the twig's xylem at *collar_psi* (hPa)
+    at its base. It transpires *transpiration* (mmol m-2 s-1) and fixes *assimilation* (µmol CO2 m-2 s-1) over its
+    green area (its elements' lateral surface); the fixed carbon becomes sucrose in the mesophyll, which the phloem
+    and the xylem take up. The sucrose is solved at steady state on the water's flows (the water solved first,
+    without the sucrose's osmotic pull: drivers() measures that pull on the result).
+    *parameters*: MECHA's (hydraulics, presets, solutes: e.g. {"sucrose_carbon_fraction": 0.5, "d_plasmodesmata":
+    0.3}).
+
+    The summary: the transpiration (cm³ d⁻¹), the sucrose produced and taken by the sinks (mol d⁻¹), the mean
+    mesophyll sucrose (mol cm⁻³), the share of the loading through plasmodesmata, the sucrose's turnover (d), the
+    loading resistance (d cm⁻³), the flux-weighted Péclet number.
+    """
+    scenario = dict(NEEDLE, **(parameters or {}), collar_psi=collar_psi, transpiration_rate=transpiration,
+                    assimilation=assimilation, solute_solve=3., leaf_elements=elements,
+                    leaf_element_length=element_length)
+    if anatomy is not None:
+        scenario["leaf_anatomy"] = dict(anatomy)
+    scene = Scene(planting([Planting()], _NeedleInTheLight, scenario), compute=compute)
+    scene.run()
+    data_structure = scene.populations[0].data_structure
+    get = lambda name: np.asarray(data_structure.get(name), dtype=float)
+    uptake, stored = get("sink_uptake").sum(), get("stored_sucrose").sum()
+    mesophyll = (np.asarray(data_structure.get("tissue"), dtype=object) == "mesophyll") & (get("compartment_type") == 0)
+    volume = get("node_volume")
+    mean = float((get("sucrose") * volume)[mesophyll].sum() / volume[mesophyll].sum())
+    entering = get("plasmodesmata_loading_fraction")
+    summary = pd.Series({
+        "transpiration": get("leaf_transpiration").sum(), "sucrose_production": get("sucrose_production").sum(),
+        "sink_uptake": uptake, "mesophyll_sucrose": mean,
+        "plasmodesmata_loading_fraction": float(np.nanmean(entering)) if np.isfinite(entering).any() else np.nan,
+        "sucrose_turnover": stored / uptake if uptake > 0 else np.nan,
+        "loading_resistance": mean / uptake if uptake > 0 else np.nan,
+        "mean_peclet": float(np.nanmean(get("mean_peclet")))})
+    return NeedleResult(scene=scene, summary=summary)
 
 
 # ── A root system's conductance (Krs) and its calibration ──

@@ -203,3 +203,20 @@ def test_two_populations_in_two_processes_give_the_bits_of_one():
                          population=["first", "second"])
         return Scene(table, compute=compute)
     _assert_same_bits(_two_populations_at(1, build, 2), _two_populations_at(2, build, 2))
+
+
+def test_a_needle_in_the_light():
+    """simulate_needle: the transpiration over the needle's green area (E × 2π r L as liquid water), the sucrose
+    from its assimilation, all taken up by the sinks at steady state; the drivers' shares of the membranes' water add
+    up to 1, the sucrose's pull 0 (the water solved before the sucrose)."""
+    from openalea.mecha.simulation import simulate_needle
+    needle = simulate_needle(transpiration=1.7, assimilation=3.6)
+    area = 2 * np.pi * 0.6e-3 * 2e-3
+    summary = needle.summary
+    assert summary["transpiration"] == pytest.approx(1.7e-3 * 18.015 * 86400. * area, rel=1e-12)
+    assert summary["sucrose_production"] == pytest.approx(3.6e-6 * area * 86400. / 12, rel=1e-12)
+    assert summary["sink_uptake"] == pytest.approx(summary["sucrose_production"], rel=1e-9)
+    assert 0 < summary["plasmodesmata_loading_fraction"] < 1 and summary["sucrose_turnover"] > 0
+    drivers = needle.drivers()
+    assert drivers["membrane water share"].sum() == pytest.approx(1., rel=1e-12)
+    assert drivers.loc["sucrose's osmotic pull", "membrane water share"] < 1e-10
