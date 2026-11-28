@@ -76,8 +76,17 @@ The legacy's chain and the port's modules
        ``c_flag`` mode
      - ``solutes.MechaSolutes``; the diffusion factors in ``edge_conductances(factors=...)``
    * - needle transpiration (``reactions`` branch)
-     - ``wall_air`` and ``air_link`` edges, ``set_air_wall_bc`` (pinned evaporating walls)
-     - ``conductance.vapour_conductances``: Kelvin walls, air links, stomata to a leaf-surface node
+     - ``wall_air`` and ``air_link`` edges, ``set_air_wall_bc`` (pinned evaporating walls); a transpiration E per
+       area out of the air spaces, split by their areas (``_distribute_transpiration_flow``, b038c20)
+     - ``conductance.vapour_conductances``: Kelvin walls, air links, stomata to a leaf-surface node; E per green area
+       (``stand_ins.Transpiration``'s ``transpiration_rate``), leaving at the leaf surface through the pores (the
+       air-space exit not ported: the vapour path decides the split)
+   * - the assimilation as the sucrose source (``reactions`` branch)
+     - ``SoluteTransport._distribute_assimilates``, ``needle.assimilation_to_sucrose`` (A per area × the outer
+       perimeter × the slice height, 12 C per sucrose, all of it, over the mesophyll by volume; b038c20)
+     - ``stand_ins.Photosynthesis``: a gas-exchange model's ``An`` (else ``assimilation``) × the section's green area
+       (the architecture's), × ``sucrose_carbon_fraction`` (1, the branch's upper bound), over the mesophyll by
+       volume onto ``sucrose_source``
    * - plots and exports
      - ``visu``, ``network_export``, ``paraview_export``, ``prepare_paraview``
      - ``openalea.mecha.plots`` (tissues, ψ maps, radial profiles, conductances by pathway, pathway shares, flow

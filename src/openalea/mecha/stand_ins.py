@@ -9,7 +9,11 @@ scenario, or by a Scene forcing of the same name):
     UniformSoil      a soil uniform around the roots: its water potential (soil_psi) and the bulk soil's conductance
                      on each soil node (soil_bulk_conductance)
     Transpiration    each transpiring organ's transpiration (leaf_transpiration): the plant's, shared equally by the
-                     organs the anatomy gave a leaf surface (GRANAP's leaves, Adel's blades and sheaths)
+                     organs the anatomy gave a leaf surface (GRANAP's leaves, Adel's blades and sheaths), or a rate per
+                     area (transpiration_rate) × each organ's green area
+    Photosynthesis   the sucrose the sections' mesophyll produces (sucrose_source, MechaSolutes' input): the net
+                     assimilation (a gas-exchange model's An, else the plant's assimilation) × each section's green
+                     area, as sucrose, spread over its mesophyll cells by volume
 
     class RootHydraulics(CompositeModel):
         initiators = (RootAxis, GranapAnatomy)
@@ -29,6 +33,10 @@ from openalea.metafspm.solve.decorator import rate
 
 from openalea.mecha.component import ROOT_LABELS, SCALES, _doc
 from openalea.mecha.geometry import LEAF_SURFACE
+
+SECONDS_PER_DAY = 86400.
+WATER_MOLAR_VOLUME = 18.015                # cm³ mol⁻¹: liquid water's (M_w / ρ_w)
+CARBONS_PER_SUCROSE = 12                   # C12H22O11
 
 
 @dataclass
@@ -127,11 +135,19 @@ class Transpiration(FunctionalComponent):
     """A transpiration model's stand-in: the plant's transpiration (its scenario's, or a Scene forcing of the same
     name, a time series), shared equally by its transpiring organs: those the anatomy gave a leaf surface (a
     Compartment of kind 3, GRANAP's for its leaf kinds: a leaf's elements, Adel's blades' and sheaths'), the organs
-    whose transpiration MechaHydraulics takes as a Neumann flux on that surface."""
+    whose transpiration MechaHydraulics takes as a Neumann flux on that surface. Given a rate per area
+    (transpiration_rate), each transpiring organ transpires it over its green area (the architecture's, per section,
+    summed), as liquid water."""
     compartment_type: float = input_variable(**_doc("", "the Compartment's kind (3: an organ's leaf surface, GRANAP's)"),
                                  by="Anatomy", default=0., scale=SCALES.Compartment, location="node",
                                  kind="descriptor")
+    green_area: float = input_variable(**_doc("m2", "the section's green area (the architecture's: Adel's elements'; "
+                                                    "transpiration_rate's)"),
+                                       by="Architecture", default=0., scale=SCALES.SubOrgan, kind="extensive")
     transpiration: float = parameter(**_doc("cm3 d-1", "the plant's transpiration"), by="Transpiration", default=0.)
+    transpiration_rate: float = parameter(**_doc("mmol m-2 s-1", "a transpiration per green area, in place of "
+                                                                 "transpiration (NaN: the plant's transpiration)"),
+                                          by="Transpiration", default=float("nan"))
     transpiring: float = state_variable(**_doc("", "1 on an organ the anatomy gave a leaf surface (it transpires), 0 "
                                                    "elsewhere"),
                                         default=0., scale=SCALES.Organ, location="Organ", kind="descriptor")
@@ -145,12 +161,73 @@ class Transpiration(FunctionalComponent):
         return {"transpiring": (self.data_structure.map_to(surface, "node", "Organ", "sum") > 0).astype(float)}
 
     @rate(include_inactive=True)
-    def _leaf_transpiration(self, transpiring, transpiration) -> dict:
-        """Each transpiring organ's share of its plant's transpiration. The parameter comes per Organ (the location of
-        the step's output), each its plant's."""
+    def _leaf_transpiration(self, transpiring, transpiration, transpiration_rate, green_area) -> dict:
+        """Each transpiring organ's share of its plant's transpiration, or its transpiration_rate × its green area
+        (mmol m⁻² s⁻¹ × m² → cm³ d⁻¹ of liquid water). The parameters come per Organ (the location of the step's
+        output), each its plant's."""
         data_structure = self.data_structure
         leaf = np.asarray(transpiring) > 0
         leaves = data_structure.map_to(data_structure.map_to(leaf, "Organ", "Plant", "sum"), "Plant", "Organ", "broadcast")
         with np.errstate(divide="ignore", invalid="ignore"):
             share = np.asarray(transpiration, dtype=float) / leaves
-        return {"leaf_transpiration": np.where(leaf, share, 0.)}
+        rate = np.asarray(transpiration_rate, dtype=float)
+        area = data_structure.map_to(np.asarray(green_area, dtype=float), "SubOrgan", "Organ", "sum")
+        per_area = rate * 1e-3 * WATER_MOLAR_VOLUME * SECONDS_PER_DAY * area
+        return {"leaf_transpiration": np.where(leaf, np.where(np.isfinite(rate), per_area, share), 0.)}
+
+
+@dataclass
+class Photosynthesis(FunctionalComponent):
+    """
+    The sucrose a section's mesophyll produces from its net assimilation, MechaSolutes' sucrose_source (role
+    Photosynthesis): the net CO₂ assimilation (a gas-exchange model's An, per section: cnwgrass' GasExchange; else
+    its plant's assimilation) × the section's green area (the architecture's: Adel's elements'), its carbon as
+    sucrose (12 per sucrose) × sucrose_carbon_fraction, the share exported as sucrose (1: all the fixed carbon, an
+    upper bound; the starch MechaSolutes makes from it in the cells is not to be counted here), spread over the
+    section's mesophyll cells by their volume (the reactions branch's _distribute_assimilates, b038c20). A section
+    assimilating without mesophyll raises.
+    """
+    tissue: object = input_variable(**_doc("", "the protoplast's tissue (None: a wall or a junction)"),
+                                    by="Anatomy", scale=SCALES.Compartment, location="node", kind="descriptor")
+    node_volume: float = input_variable(**_doc("cm3", "MechaHydraulics'"), by="Hydraulics", default=0.,
+                                        scale=SCALES.Compartment, location="node", kind="non_inertial_extensive")
+    green_area: float = input_variable(**_doc("m2", "the section's green area (the architecture's: Adel's elements')"),
+                                       by="Architecture", default=0., scale=SCALES.SubOrgan, kind="extensive")
+    An: float = input_variable(**_doc("µmol m-2 s-1", "the section's net CO2 assimilation (a gas-exchange model's; NaN: "
+                                                      "its plant's assimilation)"),
+                               by="GasExchange", default=float("nan"), scale=SCALES.SubOrgan, kind="intensive")
+    assimilation: float = parameter(**_doc("µmol m-2 s-1", "the plant's net CO2 assimilation per green area, where no "
+                                                           "gas-exchange model gives An"),
+                                    by="Photosynthesis", default=0.)
+    sucrose_carbon_fraction: float = parameter(**_doc("adim", "the share of the net assimilation exported as sucrose "
+                                                              "(1: all of it, an upper bound)"),
+                                               by="Photosynthesis", default=1.)
+    sucrose_production: float = state_variable(**_doc("mol d-1", "the sucrose the section's mesophyll produces"),
+                                               default=0., scale=SCALES.SubOrgan, kind="extensive")
+    sucrose_source: float = state_variable(**_doc("mol d-1", "sucrose produced in the node (its share of its "
+                                                             "section's, by volume, on the mesophyll cells)"),
+                                           default=0., scale=SCALES.Compartment, location="node", kind="extensive")
+
+    @rate(include_inactive=True)
+    def _sucrose_production(self, An, assimilation, sucrose_carbon_fraction, green_area) -> np.ndarray:
+        """µmol CO₂ m⁻² s⁻¹ × m² → mol of sucrose d⁻¹. The parameters come per SubOrgan, each its plant's."""
+        net = np.asarray(An, dtype=float)
+        net = np.where(np.isfinite(net), net, np.asarray(assimilation, dtype=float))
+        return (net * np.asarray(green_area, dtype=float) * 1e-6 * SECONDS_PER_DAY
+                * np.asarray(sucrose_carbon_fraction, dtype=float) / CARBONS_PER_SUCROSE)
+
+    @rate(include_inactive=True)
+    def _sucrose_source(self, sucrose_production, tissue, node_volume) -> np.ndarray:
+        """Each section's production on its mesophyll cells, by volume (conserved)."""
+        data_structure = self.data_structure
+        weight = np.where(np.asarray(tissue, dtype=object) == "mesophyll", np.asarray(node_volume, dtype=float), 0.)
+        total = data_structure.map_to(weight, "node", "SubOrgan", "sum")
+        production = np.asarray(sucrose_production, dtype=float)
+        missing = (production != 0) & ~(total > 0)
+        if missing.any():
+            ids = data_structure.entity_ids("SubOrgan")[missing]
+            raise ValueError(f"Photosynthesis: {int(missing.sum())} section(s) assimilating without mesophyll cells "
+                             f"(e.g. SubOrgan {ids[:5].tolist()}): their sucrose has nowhere to go")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            density = np.where(total > 0, production / total, 0.)
+        return weight * data_structure.map_to(density, "SubOrgan", "node", "broadcast")
