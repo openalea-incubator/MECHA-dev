@@ -94,6 +94,10 @@ The legacy's chain and the port's modules
    * - the steady coupled water and solutes (``reactions`` branch)
      - ``coupled_solver.coupled_water_solute_solve`` (Picard, JFNK, continuation)
      - MechaSolutes' ``solute_solve`` 2: one Newton system (``_steady_coupled``), its Jacobian analytic
+   * - the water and solutes coupled within a time step (``reactions`` branch)
+     - ``coupled_solver.coupled_implicit_step`` (Picard or JFNK on each step, dd01f17)
+     - metafspm's ``FixedPoint`` over MechaOsmoticPresets, MechaHydraulics and MechaSolutes
+       (``test_coupled_step.py``; equations.rst); JFNK not ported
    * - not ported
      - ``scenario_builder`` (XML scenarios: the port's scenarios are its plants' parameters), ``calibration``
        (fitting the transport coefficients on needle anatomies: a tool on top of the model, its fits rerunnable with
@@ -1177,6 +1181,12 @@ What ``develop`` (945b2be) adds to the refactored legacy, and the behaviours fou
        ``misco_steady.py`` remaps them to the mesophyll (cgroup 4) for every rule
      - corrected: their membranes take the mesophyll's σ (``presets_rules`` 1; 2 the legacy's 0), their cgroup kept
        otherwise (``test_osmotic_component.py``)
+   * - d27
+     - the liquid boundary's exchange (``develop``'s ``conserve_boundary``) is each node's flows' sum: on the nodes
+       whose flows balance, its round-off (about 10⁻¹² cm³ d⁻¹ on a needle), carried as solute
+     - corrected: only on the water problem's boundary nodes (``boundary_node``, ``standard_boundary_node``), 0
+       elsewhere; the comparisons unchanged within their tolerances, and a fixed point between the water and the
+       solutes can converge (``test_coupled_step.py``)
 
 
 Constants

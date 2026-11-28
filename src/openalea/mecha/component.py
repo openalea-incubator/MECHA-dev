@@ -790,6 +790,16 @@ class MechaHydraulics(MechaSections):
     collar_node_condition: float = state_variable(**_doc("", "the collar condition of the node: 1 potential, 2 flow (0: none)"),
                                         default=0., scale=SCALES.Compartment, location="node",
                                         kind="descriptor")
+    boundary_node: float = state_variable(**_doc("", "1 on the nodes the plant problem's boundary exchanges water with: "
+                                                     "the soil's, the collar's, the elongating ones, those on an axial "
+                                                     "junction (each section's network apart: the solutes'); 0 "
+                                                     "elsewhere, where a node's flows balance"),
+                                          default=0., scale=SCALES.Compartment, location="node", kind="descriptor")
+    standard_boundary_node: float = state_variable(**_doc("", "1 on the nodes the standard problem's boundary exchanges "
+                                                              "water with (the soil's, the axial boundary's, the "
+                                                              "elongating ones)"),
+                                                   default=0., scale=SCALES.Compartment, location="node",
+                                                   kind="descriptor")
     collar_potential: float = state_variable(**_doc("hPa", "the potential prescribed at a collar node (collar_node_condition 1: "
                                                            "collar_psi; 0 elsewhere)"),
                                              default=0., scale=SCALES.Compartment, location="node",
@@ -1405,6 +1415,25 @@ class MechaHydraulics(MechaSections):
         potential = np.where(condition == 1, np.asarray(collar_psi, dtype=float), 0.)
         inflow = np.where(condition == 2, -np.asarray(collar_flow, dtype=float) * share, 0.)
         return kinds, "collar_potential", potential, "collar_inflow", inflow
+
+    @rate(include_inactive=True)
+    def _boundary_node(self, network_path, plant_soil_conductance, soil_node_condition, collar_node_condition,
+                       elongation_sink, soil_conductance, axial_boundary_conductance, standard_axial_inflow,
+                       standard_elongation_sink) -> tuple[np.ndarray, str, np.ndarray]:
+        """The nodes each problem's boundary exchanges water with: those with a boundary term (the soil's, the
+        collar's, the axial boundary's, an elongation sink) or on a Connection leaving the section's network (to its
+        soil node, an axial junction to the next section). Elsewhere a node's flows balance: what the solutes' liquid
+        boundary takes there is exactly 0, not the round-off of its flows' sum."""
+        view = self.data_structure.to_graph_view()
+        outside = np.isin(np.asarray(network_path), (AXIAL_JUNCTION, SOIL))
+        leaving = np.zeros(self.data_structure.n_nodes(), dtype=bool)
+        leaving[view.tail[outside]] = True
+        leaving[view.head[outside]] = True
+        plant = (leaving | (np.asarray(plant_soil_conductance) > 0) | (np.asarray(soil_node_condition) > 0)
+                 | (np.asarray(collar_node_condition) > 0) | (np.asarray(elongation_sink) != 0))
+        standard = (leaving | (np.asarray(soil_conductance) > 0) | (np.asarray(axial_boundary_conductance) > 0)
+                    | (np.asarray(standard_axial_inflow) != 0) | (np.asarray(standard_elongation_sink) != 0))
+        return plant.astype(float), "standard_boundary_node", standard.astype(float)
 
     # ── The standard problem: each section alone, MECHA's definition of kr (Q-M5) ──
     # The stopping test is relative to the flows the start leaves unbalanced (its first residual, R_0): converged when

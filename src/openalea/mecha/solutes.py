@@ -235,6 +235,13 @@ class MechaSolutes(MechaSections):
     vapour_node: float = input_variable(**_doc("", "1 on the air nodes (MechaHydraulics')"), by="Hydraulics",
                                         default=0., scale=SCALES.Compartment, location="node",
                                         kind="descriptor")
+    boundary_node: float = input_variable(**_doc("", "1 on the nodes the plant problem's boundary exchanges water "
+                                                     "with (MechaHydraulics')"), by="Hydraulics", default=1.,
+                                          scale=SCALES.Compartment, location="node", kind="descriptor")
+    standard_boundary_node: float = input_variable(**_doc("", "1 on the nodes the standard problem's boundary "
+                                                              "exchanges water with (MechaHydraulics')"),
+                                                   by="Hydraulics", default=1., scale=SCALES.Compartment,
+                                                   location="node", kind="descriptor")
     reflection_coefficient: float = input_variable(**_doc("", "the membrane's reflection coefficient, a Casparian "
                                                               "band's on its wall edges"), by="Osmotic",
                                                    default=0., scale=SCALES.Connection, location="edge",
@@ -461,7 +468,8 @@ class MechaSolutes(MechaSections):
     def _tail_weight(self, compartment_type, flow, standard_flow, reflection_coefficient, apoplastic_diffusion_factor,
                      symplastic_diffusion_factor, membrane_diffusion_factor, membrane_permeation_surface,
                      lamella_diffusion_resistance, aquaporin_factor, membrane_lipid_permeability,
-                     membrane_aquaporin_permeability, node_volume, vapour_node, cgroup, tissue,
+                     membrane_aquaporin_permeability, node_volume, vapour_node, boundary_node,
+                     standard_boundary_node, cgroup, tissue,
                      network_path, osmotic_potential, sucrose_osmotic_potential, in_standard_problem, standard_psi,
                      coupled_psi, fixed_sucrose, d_apoplast, d_plasmodesmata, d_membrane, k_starch_synthesis,
                      k_starch_degradation, c_sink, solute_boundary_advection, c_boundary, storage_fraction_wall,
@@ -488,7 +496,7 @@ class MechaSolutes(MechaSections):
             ("storage_fraction_wall", storage_fraction_wall), ("storage_fraction_cell", storage_fraction_cell),
             ("k_decay", k_decay), ("solute_pathway", solute_pathway), ("solute_theta", solute_theta),
             ("solute_solve", solute_solve), ("solute_temperature", solute_temperature),
-            ("solute_sinks", solute_sinks))}
+            ("solute_sinks", solute_sinks), ("solute_flows", solute_flows))}
         edge_pathway = np.asarray(solute_pathway)[tail]
         upwind = np.asarray(solute_scheme)[tail] == 2
         compartment_type = np.asarray(compartment_type)
@@ -530,7 +538,10 @@ class MechaSolutes(MechaSections):
         # the liquid boundary: the water's network, whatever the solutes' pathway (the water crossing from it to the
         # other pathway leaves its solutes behind, as the vapour leaving does)
         counted = on_water | np.isin(path, (WALL_AIR, AIR_LINK, STOMATAL))
-        advected = liquid & (P_node["solute_boundary_advection"] > 0)
+        # only where the water problem has a boundary: elsewhere its flows balance (their sum's round-off is no exchange)
+        on_boundary = np.where(P_node["solute_flows"] == 2, np.asarray(standard_boundary_node),
+                               np.asarray(boundary_node)) > 0
+        advected = liquid & (P_node["solute_boundary_advection"] > 0) & on_boundary
         boundary_outflow, boundary_inflow = liquid_boundary_exchange(view.incidence, flow, counted, advected)
         return (a, "head_weight", b, "sucrose_sink", sink.astype(float),
                 "sucrose_sink_value", np.where(held, fixed, P_node["c_sink"]),

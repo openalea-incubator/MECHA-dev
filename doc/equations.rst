@@ -608,6 +608,17 @@ term: :math:`S + I\,c_b - \big(\sum J + k_\text{syn} V c - k_\text{deg} V s + k_
 positive, the sucrose leaves the network there (a sink); negative, it enters (a source held at a concentration). At a
 steady state, the held nodes' fluxes and the liquid boundary's carry away the sources.
 
+**The water and the sucrose within a time step.** By default each step solves the water on the osmotic potentials
+of the sucrose at the step's start, then the sucrose on those flows (a lagged coupling). Coupled within the step (the
+reactions' ``coupled_implicit_step``) is a coupling between the components, not a solver of MECHA's: metafspm's
+``Scene(coupling=FixedPoint(steps=(osmotic, hydraulics, solutes), relative_tolerance=1e-8,
+absolute_tolerance=1e-15))`` runs the three again, each from its state at the step's start (the solutes from
+:math:`c^{\text{prev}}`), until what they write no longer changes. The relative tolerance stays above the water's
+round-off (about :math:`5\times10^{-10}` of the flows on a needle); the absolute one passes the variables whose value
+is round-off (a phloem junction's flows). The solutes' liquid boundary is the water problem's (``boundary_node``,
+``standard_boundary_node``: the nodes with a boundary term or a Connection leaving the section): elsewhere a node's
+flows balance and it exchanges nothing, not the round-off of their sum.
+
 **The steady state on given flows** (``solute_solve`` 3, ``_steady_transport``): the step's balance without its time
 and storage terms, on the flows given. A node no sucrose reaches, along couplings above :math:`10^{-12}` of the
 section's largest (its sources and its held nodes at a concentration upstream: ``unreached_nodes``), is held at 0
