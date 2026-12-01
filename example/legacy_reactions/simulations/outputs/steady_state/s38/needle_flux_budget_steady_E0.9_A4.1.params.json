@@ -1,0 +1,54 @@
+{
+  "type": "Experiment",
+  "label": "flux_budget_steady_E0.9_A4.1",
+  "anatomy": {
+    "type": "Anatomy",
+    "seed": 42,
+    "pm_den": null,
+    "h_idx": 0,
+    "i_mat": 0,
+    "i_sce": 1,
+    "cellset": null,
+    "im_scale": 1.0,
+    "cgroup_remap": []
+  },
+  "solute": {
+    "type": "Solute",
+    "d_pd": 0.269568,
+    "d_apo": 1e-20,
+    "d_mem": 1e-20,
+    "sigma": 1.0,
+    "sigma_xylem": 1.0,
+    "c_max": 0.0003,
+    "ops": "T",
+    "scheme": "sg"
+  },
+  "bc": {
+    "type": "NeumannBC",
+    "psi_xyl": -200.0,
+    "sinks": [
+      "strasburger",
+      "phloem"
+    ],
+    "c_sink": 0.0,
+    "diurnal": null,
+    "transpiration_E": 0.8965178,
+    "assimilation_A": 4.055882,
+    "ref_area": null
+  },
+  "dynamics": {
+    "type": "SteadyState",
+    "continuation": null
+  },
+  "coupling": {
+    "type": "JFNK",
+    "tol": 10.0,
+    "max_iter": 25,
+    "inner": 30,
+    "line_search": "armijo",
+    "rdiff": 0.001
+  },
+  "starch": null,
+  "t_kelvin": 298.15,
+  "edge_snapshot_dt": 1.0
+}
