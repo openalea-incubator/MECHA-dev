@@ -13,6 +13,7 @@ average over ``balance_window``.  The xylem is NOT a sink (σ_xylem = 1).
 Output: export / production over time (instantaneous and cumulative).
 """
 
+import glob
 import os
 import numpy as np
 from dataclasses import replace
@@ -116,3 +117,19 @@ if __name__ == '__main__':
     for key in _STEADY_METRIC_LABELS:
 
         print(f"Saved: {steady_metric_vs_ae_plot(results, os.path.join(_OUT_DIR, f'{key}_vs_AE.{FIG_FMT}'), metric=key)}")
+
+    COMPARE_DATASETS = True   # overlay stored n6/n17/s38/s49 results per metric
+    if COMPARE_DATASETS:
+        steady_dir = os.path.dirname(_OUT_DIR)
+        cmp_dir = os.path.join(steady_dir, 'comparison')
+        os.makedirs(cmp_dir, exist_ok=True)
+        series = {}
+        for name in ('n6', 'n17', 's38', 's49'):
+            files = sorted(glob.glob(os.path.join(steady_dir, name, 'needle_*.npz')))
+            if not files:
+                print(f"  {name}: no stored results, skipped")
+                continue
+            series[name] = [SimResult.load(f) for f in files]
+        for key in ('turnover', 'loading_resistance', 'mean_peclet', 'max_assimilation'):
+            path = os.path.join(cmp_dir, f'{key}_vs_AE.{FIG_FMT}')
+            print(f"Saved: {steady_metric_vs_ae_plot(series, path, metric=key)}")

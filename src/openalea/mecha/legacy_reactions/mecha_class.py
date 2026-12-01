@@ -924,13 +924,16 @@ class Mecha:
         # Reflection coefficients setup
         if s_hetero == 0:
             s_vals = {k: s_factor * 1.0 for k in ['epi', 'exo_epi', 'exo_cortex', 'cortex', 'endo_cortex', 
-                                                 'endo_peri', 'peri', 'stele', 'comp', 'sieve']}
+                                                 'endo_peri', 'peri', 'stele', 'comp', 'sieve',
+                                                 'tf_parenchyma', 'tf_tracheid']}
         elif s_hetero == 1:
             s_vals = {k: s_factor * 1.0 for k in ['epi', 'exo_epi', 'exo_cortex', 'cortex', 'endo_cortex']}
-            s_vals.update({k: s_factor * 0.5 for k in ['endo_peri', 'peri', 'stele', 'comp', 'sieve']})
+            s_vals.update({k: s_factor * 0.5 for k in ['endo_peri', 'peri', 'stele', 'comp', 'sieve',
+                                                       'tf_parenchyma', 'tf_tracheid']})
         elif s_hetero == 2:
             s_vals = {k: s_factor * 0.5 for k in ['epi', 'exo_epi', 'exo_cortex', 'cortex', 'endo_cortex']}
-            s_vals.update({k: s_factor * 1.0 for k in ['endo_peri', 'peri', 'stele', 'comp', 'sieve']})
+            s_vals.update({k: s_factor * 1.0 for k in ['endo_peri', 'peri', 'stele', 'comp', 'sieve',
+                                                       'tf_parenchyma', 'tf_tracheid']})
             
         # Osmotic potentials setup
         os_hetero = int(self.boundary.scenarios[i_scenario].get("os_hetero"))
@@ -1114,6 +1117,14 @@ class Mecha:
                                 cell_os = os_xyl_local
                                 sig = 0.0
                                 wall_os = os_xyl_local
+                        elif cgroup == 17: # Transfusion parenchyma
+                            cell_os = vals['stele']
+                            sig = s_vals['tf_parenchyma']
+                            wall_os = os_xyl_local if barrier > 0 else os_soil_local
+                        elif cgroup == 18: # Transfusion tracheid
+                            cell_os = vals['stele']
+                            sig = s_vals['tf_tracheid']
+                            wall_os = os_xyl_local if barrier > 0 else os_soil_local
                         
                         wall_obj = cm.get_wall_by_node_id(i)
                         cell_obj = cm.get_by_node_id(j)
