@@ -1220,6 +1220,249 @@ def _gather_edge_data(graph):
 
 
 # ---------------------------------------------------------------------------
+# Node scalar vs. network distance to the closest sink
+# ---------------------------------------------------------------------------
+
+SINK_DISTANCE_PATHS = ('wall', 'plasmodesmata', 'membrane')
+SINK_TYPES = ('water', 'sucrose', 'both')
+# Node type sampled along each pathway: walls/junctions in the apoplast, cells otherwise.
+_PATH_NODE_TYPE = {'wall': 'apo', 'plasmodesmata': 'cell', 'membrane': 'cell'}
+
+
+def default_sink_nodes(obj: Any, sink_type: str = 'both') -> list:
+    """Graph node ids of the sink sites of ``sink_type`` ('water', 'sucrose' or 'both').
+
+    water   – evaporating walls when an air BC (Dirichlet or Neumann) is registered
+              on a Mecha (needle), otherwise the xylem cells (root uptake);
+    sucrose – sieve + protosieve cells;
+    both    – union of the two.
+    """
+    if sink_type not in SINK_TYPES:
+        raise ValueError(f"sink_type must be one of {SINK_TYPES}; got {sink_type!r}.")
+    network = getattr(obj, 'network', obj)
+    cm = getattr(network, 'cell_manager', None)
+    if cm is None:
+        raise ValueError("sink_nodes is required when obj has no cell_manager.")
+    nodes = set()
+    if sink_type in ('water', 'both'):
+        air_bc = getattr(obj, '_air_wall_bc', None)
+        if air_bc and air_bc.get('nodes'):
+            nodes.update(air_bc['nodes'])
+        elif getattr(obj, 'distributed_flow_air', None):
+            nodes.update(obj._collect_evaporating_wall_nodes())
+        else:
+            nodes.update(c.node_id for c in cm.xylem)
+    if sink_type in ('sucrose', 'both'):
+        nodes.update(c.node_id for c in (*cm.sieve, *cm.protosieve))
+    return sorted(nodes)
+
+
+def network_distance_to_sinks(graph: nx.Graph, sink_nodes, path: str = 'wall',
+                              weight: str = 'euclidean',
+                              exclude_nodes=()) -> Dict[int, float]:
+    """Shortest distance from every node to the closest sink site along ``path`` links only.
+
+    Sink sites are the ``sink_nodes`` plus the walls they touch through a
+    membrane, so the apoplast (which never enters a cell) has an origin too.
+    ``weight``: 'euclidean' (µm between node positions) or 'hops' (link count).
+    Nodes in ``exclude_nodes`` (e.g. air spaces) are not traversed.
+    Returns {node: distance}; nodes unreachable along ``path`` are absent.
+    """
+    if weight not in ('euclidean', 'hops'):
+        raise ValueError(f"weight must be 'euclidean' or 'hops'; got {weight!r}.")
+    pos = nx.get_node_attributes(graph, 'position')
+    excluded = set(exclude_nodes)
+    sub = nx.Graph()
+    for u, v, d in graph.edges(data=True):
+        if d.get('path') != path or u in excluded or v in excluded:
+            continue
+        if weight == 'hops':
+            w = 1.0
+        else:
+            (xu, yu), (xv, yv) = pos[u], pos[v]
+            w = float(np.hypot(xv - xu, yv - yu))
+        sub.add_edge(u, v, weight=w)
+
+    seeds = set()
+    for s in sink_nodes:
+        if s not in graph:
+            continue
+        seeds.add(s)
+        seeds.update(nb for nb in graph.neighbors(s)
+                     if graph.edges[s, nb].get('path') == 'membrane')
+    seeds &= set(sub.nodes)
+    if not seeds:
+        return {}
+    return nx.multi_source_dijkstra_path_length(sub, seeds, weight='weight')
+
+
+def scalar_vs_sink_distance(graph: nx.Graph, values, sink_nodes,
+                            paths=SINK_DISTANCE_PATHS, weight: str = 'euclidean',
+                            indice: Optional[Dict[int, int]] = None,
+                            exclude_nodes=(),
+                            n_wall_junction: Optional[int] = None,
+                            ) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Per pathway, (distance to closest sink, node value) for the nodes of that pathway.
+
+    ``values``: node attribute name (e.g. 'psi_total'), a {node: value} mapping,
+    or an array indexed by matrix index (``indice[node]``; e.g. a sucrose field).
+    Apoplast ('wall') samples wall/junction nodes; 'plasmodesmata' and
+    'membrane' sample cells (see ``_PATH_NODE_TYPE``).  Nodes below
+    ``n_wall_junction`` are apoplastic; when None the node 'type' attribute is used.
+    """
+    if isinstance(values, str):
+        lookup = nx.get_node_attributes(graph, values)
+        get = lookup.get
+    elif isinstance(values, dict):
+        get = values.get
+    else:
+        arr = np.asarray(values, dtype=float).ravel()
+        idx = indice if indice is not None else nx.get_node_attributes(graph, 'indice')
+
+        def get(n):
+            i = idx.get(n, n)
+            return arr[i] if 0 <= i < arr.size else None
+
+    series = {}
+    for p in paths:
+        dist = network_distance_to_sinks(graph, sink_nodes, p, weight, exclude_nodes)
+        kind = _PATH_NODE_TYPE[p]
+        d, v = [], []
+        for n, dn in dist.items():
+            node_kind = (graph.nodes[n].get('type') if n_wall_junction is None
+                         else ('apo' if n < n_wall_junction else 'cell'))
+            if node_kind != kind:
+                continue
+            val = get(n)
+            if val is None or not np.isfinite(float(val)):
+                continue
+            d.append(dn)
+            v.append(float(val))
+        series[p] = (np.asarray(d, dtype=float), np.asarray(v, dtype=float))
+    return series
+
+
+def _draw_scalar_vs_distance(ax, series: Dict[str, Tuple[np.ndarray, np.ndarray]],
+                             bins: int = 30, label: str = '', unit: str = '',
+                             xlabel: str = 'network distance to closest sink (µm)',
+                             scatter: bool = True, mean: bool = True, std: bool = True,
+                             histogram: bool = False) -> None:
+    """Per-pathway layers of ``series`` = {path: (distance, value)}: node dots
+    (``scatter``), binned mean line (``mean``), binned mean ± std band (``std``) and
+    per-bin node counts as step lines on a second y-axis (``histogram``).
+
+    Needs no live graph, so it also renders stored (offline) data.
+    """
+    filled = [d for d, _ in series.values() if d.size]
+    if not filled:
+        ax.text(0.5, 0.5, 'no data', transform=ax.transAxes, ha='center')
+        return
+    d_max = max(float(d.max()) for d in filled) or 1.0
+    edges = np.linspace(0.0, d_max, bins + 1)
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    ax_h = ax.twinx() if histogram else None
+    for p, (d, v) in series.items():
+        if not d.size:
+            continue
+        color = _PATH_COLORS[p]
+        name = f"{_PATH_LABELS[p]} (n={d.size})"
+        if scatter:
+            ax.scatter(d, v, s=4, color=color, alpha=0.25, linewidths=0,
+                       label=None if mean else name)
+        k = np.clip(np.digitize(d, edges) - 1, 0, bins - 1)
+        cnt = np.bincount(k, minlength=bins)
+        ok = cnt > 0
+        mu = np.bincount(k, v, bins)[ok] / cnt[ok]
+        if mean:
+            ax.plot(centres[ok], mu, '-', color=color, lw=2, label=name)
+        if std:
+            sd = np.sqrt(np.maximum(np.bincount(k, v * v, bins)[ok] / cnt[ok] - mu ** 2, 0.0))
+            ax.fill_between(centres[ok], mu - sd, mu + sd, color=color, alpha=0.2, lw=0,
+                            label=None if (mean or scatter) else name)
+        if ax_h is not None:
+            ax_h.stairs(cnt, edges, color=color, lw=1.2, ls='--', alpha=0.8)
+    if ax_h is not None:
+        ax_h.set_ylabel('nodes per bin (dashed)')
+        ax_h.set_ylim(bottom=0)
+        # twinx draws on top by default; keep the data axis in front
+        ax.set_zorder(ax_h.get_zorder() + 1)
+        ax.patch.set_visible(False)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(f"{label} [{unit}]" if unit else label)
+    ax.grid(alpha=0.3)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=8)
+
+
+def plot_scalar_vs_sink_distance(obj: Any, values: Any = 'psi_total', **kwargs: Any):
+    """Plot a node scalar against the network distance to the closest sink, per pathway.
+
+    Parameters
+    ----------
+    obj : Mecha, NetworkBuilder or nx.Graph
+    values : str, dict or array
+        Node attribute ('psi_total', 'psi_p', 'psi_os', ...), {node: value}, or an
+        array indexed by matrix index (e.g. a sucrose concentration field).
+    sink_type : {'water', 'sucrose', 'both'}
+        Sink sites counted as "closest sink" (see ``default_sink_nodes``); default 'both'.
+    sink_nodes : iterable of graph node ids, optional
+        Explicit sink sites; overrides ``sink_type``.
+    scatter, mean, std, histogram : bool
+        Plot layers: node dots, binned mean, mean ± std band (defaults True) and
+        node counts per bin on a second y-axis (default False).
+    paths, weight, bins, label, unit, scale, title, ax, save_path, show_plot
+        ``scale`` multiplies the values; see ``scalar_vs_sink_distance`` and
+        ``_draw_scalar_vs_distance`` for the others.
+
+    Returns
+    -------
+    dict
+        {path: (distance, value)} as plotted.
+    """
+    network = getattr(obj, 'network', obj)
+    graph = network if isinstance(network, nx.Graph) else network.graph
+    sink_type = kwargs.get('sink_type', 'both')
+    sink_nodes = kwargs.get('sink_nodes')
+    if sink_nodes is None:
+        sink_nodes = default_sink_nodes(obj, sink_type)
+    exclude = kwargs.get('exclude_nodes')
+    if exclude is None:
+        is_air = getattr(network, 'is_wall_air_cell', None)
+        exclude = [n for n in graph if is_air(n)] if is_air is not None else ()
+
+    series = scalar_vs_sink_distance(
+        graph, values, sink_nodes, paths=kwargs.get('paths', SINK_DISTANCE_PATHS),
+        weight=kwargs.get('weight', 'euclidean'), indice=getattr(obj, 'indice', None),
+        exclude_nodes=exclude, n_wall_junction=getattr(network, 'n_wall_junction', None))
+    scale = float(kwargs.get('scale', 1.0))
+    series = {p: (d, v * scale) for p, (d, v) in series.items()}
+
+    ax = kwargs.get('ax')
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=(7, 5))
+    label = kwargs.get('label', values if isinstance(values, str) else 'value')
+    sink_label = 'sink' if sink_type == 'both' else f'{sink_type} sink'
+    xlabel = (f'network distance to closest {sink_label} (links)'
+              if kwargs.get('weight') == 'hops' else f'network distance to closest {sink_label} (µm)')
+    _draw_scalar_vs_distance(ax, series, bins=kwargs.get('bins', 30), label=label,
+                             unit=kwargs.get('unit', ''), xlabel=xlabel,
+                             scatter=kwargs.get('scatter', True), mean=kwargs.get('mean', True),
+                             std=kwargs.get('std', True), histogram=kwargs.get('histogram', False))
+    ax.set_title(kwargs.get('title', f"{label} vs. distance to closest {sink_label}"))
+
+    if own_fig:
+        fig.tight_layout()
+        save_path = kwargs.get('save_path')
+        if save_path is not None:
+            fig.savefig(save_path, dpi=150, bbox_inches='tight')
+            plt.close(fig)
+        elif kwargs.get('show_plot', True):
+            plt.show()
+    return series
+
+
+# ---------------------------------------------------------------------------
 # Radial boundary velocity / flux helpers
 # ---------------------------------------------------------------------------
 

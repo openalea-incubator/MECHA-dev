@@ -220,6 +220,7 @@ def visualize(obj: Any,
         - ``'flow'``           – flow Q arrows on graph edges
         - ``'flow_pathway'``   – stacked area % by pathway vs. radius
         - ``'psi_profile'``    – Psi vs. radial distance profile
+        - ``'sink_distance'``  – node scalar vs. network distance to the closest sink
     **kwargs
         Forwarded verbatim to the selected function.  See each function's
         docstring for supported keyword arguments.
@@ -242,11 +243,14 @@ def visualize(obj: Any,
         plot_radial_profile(obj, **kwargs)
     elif visu_type == 'velocity':
         plot_velocity_network(obj, **kwargs)
+    elif visu_type == 'sink_distance':
+        plot_scalar_vs_sink_distance(obj, **kwargs)
     else:
         raise ValueError(
             f"Unknown visualization type: '{visu_type}'. "
             "Choose from: 'polygon', 'network', 'paraview', 'water_potential', "
-            "'conductance', 'flow', 'flow_pathway', 'psi_profile', 'velocity'."
+            "'conductance', 'flow', 'flow_pathway', 'psi_profile', 'velocity', "
+            "'sink_distance'."
         )
 
 def _visualize_pv(

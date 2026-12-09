@@ -31,7 +31,7 @@ EXPERIMENT = Experiment(
     label='misco_steady',
     # Transfusion parenchyma/tracheids (17/18) → 4 as in GRANAP; MECHA gives 17/18 σ = 0,
     # which leaks sucrose into walls with no steady exit.
-    anatomy=Anatomy(seed=None, cellset=CELLSET, im_scale=1.0, cgroup_remap=((17, 4), (18, 4))),
+    anatomy=Anatomy(seed=None, cellset=CELLSET, im_scale=1.0),
     solute=Solute(d_pd=D_PD_SUCROSE, d_apo=1e-20, d_mem=1e-20, sigma=1.0, sigma_xylem=1.0),
     bc=NeumannBC(
         psi_xyl=-200.0,
@@ -41,7 +41,7 @@ EXPERIMENT = Experiment(
         sinks=('strasburger', 'phloem'),
     ),
     dynamics=SteadyState(),
-    coupling=JFNK(max_iter=20),
+    coupling=JFNK(max_iter=50),
 )
 
 VALUES_s49 = ((1.71, 6.24), (1.66, 12.90), (1.62, 15.37), (1.57, 19.14), (1.51, 20.64))
@@ -55,10 +55,10 @@ EXPS = [
 ]
 
 if __name__ == '__main__':
-    RUN_SIMULATION = True    # False: skip the run, re-plot from the stored .npz
-    DECOMPOSE_FLOW = True    # split water flux / Péclet into transpiration and osmotic parts
+    RUN_SIMULATION = False    # False: skip the run, re-plot from the stored .npz
+    DECOMPOSE_FLOW = False    # split water flux / Péclet into transpiration and osmotic parts
     PLOT_ANATOMY = True
-    PLOT_FLOWS = True        # per-link network plots (total + decomposed if available)
+    PLOT_FLOWS = False        # per-link network plots (total + decomposed if available)
     FIG_FMT = 'pdf'
 
     if RUN_SIMULATION:

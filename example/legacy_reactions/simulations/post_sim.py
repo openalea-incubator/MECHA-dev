@@ -16,6 +16,7 @@ Entry points
 ``flow_network_gif(res, path, quantity)``   same, animated over the stored snapshots
 ``flow_decomposition(res)``        steady: water flux / Péclet split into transpiration and osmotic parts
 ``flow_decomposition_plot(res, path)``  histograms of the Péclet parts
+``sink_distance_profiles(res)`` / ``sink_distance_plot(res, path)``  steady: Ψ / π / sucrose vs. network distance to the closest sink
 ``mass_balance_plot(res, path)``   interior mass / mass-to-sink vs. time
 ``diurnal_flux_plot(res, path)``   j_w, j_s, j_s/j_w (+ starch) time series
 ``starch_comparison_plot(results, path)``  k_f × k_r sweep overlay
@@ -496,6 +497,170 @@ def flow_decomposition_plot(res: SimResult, path: str, bins: int = 60) -> str:
     fig.suptitle(f"E={res.param('transpiration_E')} mmol/m²/s, "
                  f"A={res.param('assimilation_A')} µmol/m²/s – "
                  f"closure residual {float(e['closure_residual']):.1e}")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    return path
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Node scalars vs. network distance to the closest sink (steady or one dynamic frame)
+# ══════════════════════════════════════════════════════════════════════════════
+# key → (label, unit, display scale); 'pi_os' is the osmotic pressure π = −Ψ_os.
+_SINK_DIST_QUANTITIES = {
+    'psi_total': ('Ψ_total (water potential)', 'hPa', 1.0),
+    'psi_p':     ('Ψ_p (pressure potential)', 'hPa', 1.0),
+    'pi_os':     ('π = −Ψ_os (osmotic pressure)', 'hPa', 1.0),
+    'sucrose':   ('sucrose', 'mM', 1.0e6),      # mol/cm³ → mM
+}
+
+
+def _frame_index(res: SimResult, step: Optional[int]) -> Optional[int]:
+    """Non-negative frame index of a dynamic result (None for steady)."""
+    if res.mode == 'steady':
+        return None
+    n = np.asarray(res.concentration).shape[0]
+    i = n - 1 if step is None else int(step)
+    if not -n <= i < n:
+        raise IndexError(f"step {step} out of range for {n} stored frames.")
+    return i % n
+
+
+def _sink_dist_key(sink_type: str, q: str, p: str, frame: Optional[int] = None) -> str:
+    tag = sink_type if frame is None else f'{sink_type}__f{frame}'
+    return f'sinkdist__{tag}__{q}__{p}'
+
+
+def has_sink_distance(res: SimResult, sink_type: str = 'both',
+                      step: Optional[int] = None) -> bool:
+    """True when ``sink_distance_profiles`` output for this sink type / frame is stored."""
+    return _sink_dist_key(sink_type, 'psi_total', 'wall', _frame_index(res, step)) in res.extras
+
+
+def sink_distance_profiles(res: SimResult, sim=None, weight: str = 'euclidean',
+                           quantities=tuple(_SINK_DIST_QUANTITIES),
+                           sink_type: str = 'both', step: Optional[int] = None) -> dict:
+    """Per pathway (apoplast / symplast / membrane), node values vs. network distance
+    to the closest sink, at the steady sucrose field or at frame ``step`` of a
+    dynamic run (default: last frame).
+
+    ``sink_type``: 'sucrose' (the Dirichlet ``bc.sinks`` cells), 'water' (evaporating
+    walls) or 'both' (closest of either).  Water potentials are re-solved with the
+    drive at that time and Ψ_os = baseline − R·T·c.  Results are added to
+    ``res.extras`` as ``sinkdist__<sink_type>[__f<frame>]__<quantity>__<path>`` =
+    (2, n) [distance µm, value] so ``sink_distance_plot`` works offline.
+    ``sim`` is rebuilt when omitted.
+    """
+    from needle import Experiment, NeedleSimulation, get_geometry_base
+    from openalea.mecha.legacy_reactions.utils.network_export import (
+        SINK_DISTANCE_PATHS, SINK_TYPES, default_sink_nodes, scalar_vs_sink_distance)
+
+    if sink_type not in SINK_TYPES:
+        raise ValueError(f"sink_type must be one of {SINK_TYPES}; got {sink_type!r}.")
+
+    frame = _frame_index(res, step)
+    if sim is None:
+        exp = Experiment.from_params(res.params)
+        sim = NeedleSimulation(exp, get_geometry_base(exp.anatomy.seed, exp.anatomy.cellset),
+                               verbose=False)
+    exp, mecha = sim.exp, sim.mecha
+    h, nwj, n_cells = exp.anatomy.h_idx, sim.nwj, sim.n_cells
+    manager = mecha.network.cell_manager
+    if frame is None:
+        c_star = np.asarray(res.concentration, dtype=float).ravel()
+        t = None
+    else:
+        c_star = np.asarray(res.concentration[frame], dtype=float).ravel()
+        t = float(res.times[frame])
+
+    # Baseline Ψ_os is taken sucrose-free at the reference drive, as in the run.
+    mecha.water_flux(h=h, verbose=False)
+    baseline = np.array([c.psi_os if c.psi_os is not None else 0.0 for c in manager])
+    if t is not None:
+        exp.bc.drive(sim, t)
+    manager.set_osmotic_from_concentration(c_star[nwj: nwj + n_cells], nwj,
+                                           exp.t_kelvin, baseline)
+    mecha.water_flux(h=h, use_stored_psi_os=True, verbose=False)
+
+    stored, snap = res.get_extra('edge_water'), -1
+    if stored is not None and t is not None:
+        hits = np.flatnonzero(np.isclose(np.asarray(res.get_extra('edge_t')), t))
+        snap = int(hits[0]) if hits.size else None
+    if stored is not None and snap is not None:
+        sim._init_edge_record()
+        w, _ = sim._edge_water_peclet()
+        ref = float(np.max(np.abs(w))) or 1.0
+        mismatch = float(np.max(np.abs(np.asarray(stored[snap], float) - w))) / ref
+        if mismatch > 1e-3:
+            import warnings
+            warnings.warn(f"Rebuilt water flux differs from stored edge_water by "
+                          f"{mismatch:.1e} (relative); check that params match the run.")
+
+    graph = mecha.network.graph
+    node_of_index = {i: n for n, i in mecha.indice.items()}
+    sinks = set()
+    if sink_type in ('sucrose', 'both'):
+        sinks.update(node_of_index[int(i)] for i in sim.sink_nodes)
+    if sink_type in ('water', 'both'):
+        sinks.update(default_sink_nodes(mecha, 'water'))
+    air = [n for n in graph if mecha.network.is_wall_air_cell(n)]
+    psi_os = {n: -float(v) for n, v in graph.nodes(data='psi_os') if v is not None}
+    values = {'psi_total': 'psi_total', 'psi_p': 'psi_p', 'pi_os': psi_os, 'sucrose': c_star}
+
+    out = {}
+    for q in quantities:
+        series = scalar_vs_sink_distance(graph, values[q], sinks, SINK_DISTANCE_PATHS,
+                                         weight=weight, indice=mecha.indice,
+                                         exclude_nodes=air, n_wall_junction=nwj)
+        for p, (d, v) in series.items():
+            out[_sink_dist_key(sink_type, q, p, frame)] = np.vstack([d, v]).astype(np.float32)
+    res.extras.update(out)
+    return out
+
+
+def sink_distance_plot(res: SimResult, path: str,
+                       quantities=('psi_total', 'pi_os'), bins: int = 30,
+                       sink_type: str = 'both', scatter: bool = True, mean: bool = True,
+                       std: bool = True, histogram: bool = False,
+                       step: Optional[int] = None) -> str:
+    """One panel per quantity: value vs. network distance to the closest sink of
+    ``sink_type``, per pathway.  Layers: node dots, binned mean, mean ± std band and
+    node counts per bin on a second y-axis (``histogram``).  ``step`` selects the
+    frame of a dynamic run (default: last).
+    Requires ``sink_distance_profiles(res, sink_type=sink_type, step=step)``.
+    """
+    from openalea.mecha.legacy_reactions.utils.network_export import (
+        SINK_DISTANCE_PATHS, _draw_scalar_vs_distance)
+    frame = _frame_index(res, step)
+    plt = _import_mpl()
+    fig, axes = plt.subplots(1, len(quantities), figsize=(6 * len(quantities), 4.5),
+                             squeeze=False)
+    for ax, q in zip(axes[0], quantities):
+        label, unit, scale = _SINK_DIST_QUANTITIES[q]
+        series = {}
+        for p in SINK_DISTANCE_PATHS:
+            arr = res.get_extra(_sink_dist_key(sink_type, q, p, frame))
+            if arr is not None:
+                arr = np.asarray(arr, dtype=float)
+                series[p] = (arr[0], arr[1] * scale)
+        if not series:
+            raise ValueError(f"No '{q}' sink-distance data for sink_type={sink_type!r}, "
+                             f"step={step}; run sink_distance_profiles(res, "
+                             f"sink_type={sink_type!r}, step={step}) first.")
+        sink_label = 'sink' if sink_type == 'both' else f'{sink_type} sink'
+        _draw_scalar_vs_distance(ax, series, bins=bins, label=label, unit=unit,
+                                 xlabel=f'network distance to closest {sink_label} (µm)',
+                                 scatter=scatter, mean=mean, std=std, histogram=histogram)
+        ax.set_title(label)
+    sink_desc = {'sucrose': ', '.join(res.param('sinks', ())),
+                 'water': 'evaporating walls',
+                 'both': f"{', '.join(res.param('sinks', ()))} + evaporating walls"}[sink_type]
+    head = [f"{k}={res.param(p)} {u}" for k, p, u in
+            (('E', 'transpiration_E', 'mmol/m²/s'), ('A', 'assimilation_A', 'µmol/m²/s'))
+            if res.param(p) is not None]
+    if frame is not None:
+        head.append(f"t={float(res.times[frame]):.3f} d")
+    fig.suptitle(f"{', '.join(head)} – {sink_type} sinks: {sink_desc}")
     fig.tight_layout()
     fig.savefig(path, dpi=150, bbox_inches='tight')
     plt.close(fig)

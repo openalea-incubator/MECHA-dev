@@ -22,12 +22,13 @@ from itertools import product
 from needle import (_OUT_DIR, DIFF_SUCROSE, Anatomy, Experiment, JFNK, NeumannBC,
                     NoCoupling, Picard, SimResult, Solute, TimeStepping, SteadyState, run_experiments)
 from post_sim import (_STEADY_METRIC_LABELS, anatomy_plot, flow_decomposition, flow_decomposition_plot,
+                      has_sink_distance, sink_distance_plot, sink_distance_profiles,
                       steady_metric_vs_ae_plot)
 
 #COUPLINGS = {'none': NoCoupling(), 'picard': Picard(), 'jfnk': JFNK()}
 
 D_PD_SUCROSE = 0.6 * DIFF_SUCROSE
-_OUT_DIR = os.path.join(_OUT_DIR, 'steady_state', 'nig')
+_OUT_DIR = os.path.join(_OUT_DIR, 'steady_state', 'n6')
 
 
 EXPERIMENT = Experiment(
@@ -61,15 +62,19 @@ EXPS = [
         label=f'flux_budget_steady_E{E:.1f}_A{A:.1f}',
         bc=replace(EXPERIMENT.bc, transpiration_E=E, assimilation_A=A),
     )
-    for E, A in VALUES_NIG
+    for E, A in VALUES_n6
 ]
 
 if __name__ == '__main__':
-    RUN_SIMULATION = True    # False: skip the run, re-plot from the stored .npz
+    RUN_SIMULATION = False    # False: skip the run, re-plot from the stored .npz
     DECOMPOSE_FLOW = False    # split water flux / Péclet into transpiration and osmotic parts
     PLOT_ANATOMY = False
     PLOT_FLOWS = False        # per-link network plots (total + decomposed if available)
+    PLOT_SINK_DISTANCE = True  # Ψ_total, π_os, sucrose vs. network distance to the closest sink
+    SINK_TYPE = 'sucrose'         # closest sink counted: 'water' | 'sucrose' | 'both'
+    SINK_DIST_LAYERS = dict(scatter=True, mean=True, std=True, histogram=True)
     FIG_FMT = 'pdf'
+    COMPARE_DATASETS = False   # overlay stored n6/n17/s38/s49 results per metric
 
 
     if RUN_SIMULATION:
@@ -113,12 +118,16 @@ if __name__ == '__main__':
                             ('peclet_evapo', 'peclet_evapo'), ('peclet_osmo', 'peclet_osmo')]
             for quantity, tag in quantities:
                 print(f"Saved: {res.plot_flow_network(f'{stem}_{tag}.{FIG_FMT}', quantity=quantity, tol_decades=2.0)}")
+        if PLOT_SINK_DISTANCE:
+            if not has_sink_distance(res, SINK_TYPE):
+                sink_distance_profiles(res, sink_type=SINK_TYPE)
+                res.save(stem + '.npz')
+            print(f"Saved: {sink_distance_plot(res, f'{stem}_sink_distance_{SINK_TYPE}.{FIG_FMT}', quantities=('psi_total', 'pi_os', 'sucrose'), sink_type=SINK_TYPE, **SINK_DIST_LAYERS)}")
 
     for key in _STEADY_METRIC_LABELS:
 
         print(f"Saved: {steady_metric_vs_ae_plot(results, os.path.join(_OUT_DIR, f'{key}_vs_AE.{FIG_FMT}'), metric=key)}")
 
-    COMPARE_DATASETS = True   # overlay stored n6/n17/s38/s49 results per metric
     if COMPARE_DATASETS:
         steady_dir = os.path.dirname(_OUT_DIR)
         cmp_dir = os.path.join(steady_dir, 'comparison')
